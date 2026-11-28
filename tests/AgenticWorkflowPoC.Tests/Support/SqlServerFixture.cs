@@ -75,7 +75,7 @@ namespace AgenticWorkflowPoC.Tests.Support
             await using (var master = new SqlConnection(_container.GetConnectionString()))
             {
                 await master.OpenAsync();
-                foreach (var script in new[] { "schema.sql", "scripts/003-fintech-ledger.sql", "scripts/004-hitl-serialized-context.sql", "scripts/005-hitl-tenant-scoped-key.sql", "scripts/006-retire-agent-sessions.sql" })
+                foreach (var script in new[] { "schema.sql", "scripts/003-fintech-ledger.sql", "scripts/004-hitl-serialized-context.sql", "scripts/005-hitl-tenant-scoped-key.sql", "scripts/006-retire-agent-sessions.sql", "scripts/007-agent-workflow-state.sql" })
                 {
                     await ExecuteScriptAsync(master, script);
                 }

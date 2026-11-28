@@ -66,6 +66,7 @@ if (useFakeChat)
     builder.Services.AddSingleton<IChatClient>(
         highValue ? FakeChatClient.HighValueTransfer() : FakeChatClient.LowValueTransfer());
     builder.Services.AddSingleton<IHitlSessionRepository, InMemoryHitlSessionRepository>();
+    builder.Services.AddSingleton<IAgentStateStore, InMemoryAgentStateStore>();
 
     var ledger = new InMemoryLedger();
     foreach (var account in builder.Configuration.GetSection("DevLedger:Accounts").GetChildren())

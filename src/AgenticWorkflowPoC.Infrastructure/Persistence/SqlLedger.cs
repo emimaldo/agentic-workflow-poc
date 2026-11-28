@@ -93,30 +93,7 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
             }
             finally
             {
-                await ResetIsolationLevelAsync(connection);
-            }
-        }
-
-        /// <summary>
-        /// SQL Server keeps a session's isolation level when the connection goes back to the pool,
-        /// so a pooled connection would otherwise leak SERIALIZABLE into unrelated queries
-        /// (e.g. the READPAST work-queue claim, which then fails).
-        /// </summary>
-        private static async Task ResetIsolationLevelAsync(SqlConnection connection)
-        {
-            if (connection.State != ConnectionState.Open)
-            {
-                return;
-            }
-
-            try
-            {
-                await connection.ExecuteAsync("SET TRANSACTION ISOLATION LEVEL READ COMMITTED;");
-            }
-            catch (SqlException)
-            {
-                // The connection is unusable; make sure it is not handed out again with a stale level.
-                SqlConnection.ClearPool(connection);
+                await SqlSessionIsolation.ResetToReadCommittedAsync(connection);
             }
         }
 

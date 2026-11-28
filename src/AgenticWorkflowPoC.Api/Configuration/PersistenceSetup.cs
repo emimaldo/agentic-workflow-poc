@@ -34,6 +34,7 @@ namespace AgenticWorkflowPoC.Api.Configuration
             services.AddScoped<IHitlSessionRepository, SqlHitlSessionRepository>();
             services.AddScoped<ILedgerReader, SqlLedgerReader>();
             services.AddScoped<ITransferExecutor, SqlTransferExecutor>();
+            services.AddSingleton<IAgentStateStore, SqlAgentStateStore>();
 
             return services;
         }
