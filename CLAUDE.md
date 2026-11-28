@@ -34,7 +34,7 @@ Every class, endpoint, test, and SQL script generated in this repository must st
    - Build deterministic integration tests using `FakeChatClient` (implementing `IChatClient`) to verify validation, `HTTP 202` suspension, channel backpressure, and SQL upserts without calling live LLM APIs.
 
 ## 4. Manuscript Errata (the code in this repository is the reference)
-Discrepancies found while implementing Chapters 2–3. Fix them in the manuscript, not by bending the code.
+Discrepancies found while implementing Chapters 2–4. Fix them in the manuscript, not by bending the code.
 
 | Chapter | Manuscript | Repository / correct API |
 |---|---|---|
@@ -48,6 +48,13 @@ Discrepancies found while implementing Chapters 2–3. Fix them in the manuscrip
 | 4 | `UPDATE ... WITH (UPDLOCK)` upsert | Needs `UPDLOCK, HOLDLOCK` under `SERIALIZABLE` to prevent the insert race |
 | 4 | `AgentStatePayload.TenantId` is `Guid` | `TenantId` is a `string` everywhere else |
 | 4 | — | **Add:** SQL Server keeps a session's isolation level when a pooled connection is reused. After a `SERIALIZABLE` transaction, reset to `READ COMMITTED` (or declare it per batch); otherwise `READPAST` queries fail and reads take range locks. Found by the Testcontainers suite. |
+| 4.1 | Blocking the HTTP thread on database writes causes thread-pool starvation | With async Dapper, `await` returns the thread to the pool while SQL Server works; offloading saves request latency, not threads. Starvation comes from blocking calls (`.Result`, `.Wait()`, synchronous I/O). In this domain the request still writes the ledger and `HitlSessions` synchronously, so the offload removes one write per request |
+| 4.3 | The consumer uses `TenantId` to apply Row-Level Security | **Add:** pin `TenantId` in `SESSION_CONTEXT` with `@read_only = 1` on every connection (`IDbConnectionFactory`); the pool's `sp_reset_connection` clears it (verified with a one-connection pool). RLS filters `sysadmin` too, so seed scripts and manual queries must set the context first. A cross-tenant worker query needs its own narrow scope (here `hitl-claim`, valid on `HitlSessions` only) |
+| 4.3 | — | **Add:** RLS does not hide existence through unique constraints: moving a row to a key another tenant already holds fails with 2627 (PK) before the block predicate (33504). Tenant-owned keys must lead with `TenantId` |
+| 4.4 | After exhausting retries the message goes to a DLQ, e.g. "a tabla de fallback aislada" | A fallback table on the same SQL Server does not survive an outage of that server. When the DLQ cannot be written either, retain the batch and stop reading the channel: backpressure reaches the producers and nothing is discarded |
+| 4 | — | **Add:** since .NET 10, `BackgroundService` starts `ExecuteAsync` through `Task.Run`; a stop requested before it starts cancels it outright. To drain on shutdown, complete the channel in `StopAsync` and drain with a token tied to the host's shutdown timeout, not `stoppingToken` |
+| 4 | — | **Add:** coalescing a batch to the newest payload per session must carry over the context, which only the first stage (`Suspended`) carries |
+| 3 | `WebApplicationFactory` + `ConfigureAppConfiguration` for zero-token tests | Configuration added there arrives after top-level `Program` code reads it. A value that decides registrations (`USE_FAKE_CHAT`) must be passed with `UseSetting` |
 | 5 | `.UseDistributedCache()` on the extraction client | Caches responses across tenants unless the cache key includes the tenant; avoid on extraction |
 | 6 | `WITH (NOLOCK)` on `dbo.PromptRegistry` | Dirty reads can activate an uncommitted prompt version; use `READ COMMITTED` (snapshot) |
 | 7 | `ChatToolCallBehavior.RequireAny()` | `ChatToolMode.RequireAny` |
