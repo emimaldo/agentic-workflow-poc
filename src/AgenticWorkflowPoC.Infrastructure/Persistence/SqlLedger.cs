@@ -5,18 +5,16 @@ using System.Threading.Tasks;
 using AgenticWorkflowPoC.Plugins.Financial;
 using Dapper;
 using Microsoft.Data.SqlClient;
-using Microsoft.Extensions.Configuration;
 
 namespace AgenticWorkflowPoC.Infrastructure.Persistence
 {
     public sealed class SqlLedgerReader : ILedgerReader
     {
-        private readonly string _connectionString;
+        private readonly IDbConnectionFactory _connections;
 
-        public SqlLedgerReader(IConfiguration configuration)
+        public SqlLedgerReader(IDbConnectionFactory connections)
         {
-            _connectionString = configuration.GetConnectionString("AgenticDatabase")
-                ?? throw new InvalidOperationException("Database connection string is missing.");
+            _connections = connections;
         }
 
         public async Task<LedgerSnapshot> GetSnapshotAsync(LedgerQuery query, CancellationToken cancellationToken = default)
@@ -45,7 +43,7 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                 """;
 
             var dayStart = LedgerDay.Start(query.AsOfUtc);
-            await using var connection = new SqlConnection(_connectionString);
+            await using var connection = await _connections.OpenForTenantAsync(query.TenantId, cancellationToken);
             using var results = await connection.QueryMultipleAsync(new CommandDefinition(
                 sql,
                 new
@@ -77,50 +75,25 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
 
     public sealed class SqlTransferExecutor : ITransferExecutor
     {
-        private readonly string _connectionString;
+        private readonly IDbConnectionFactory _connections;
 
-        public SqlTransferExecutor(IConfiguration configuration)
+        public SqlTransferExecutor(IDbConnectionFactory connections)
         {
-            _connectionString = configuration.GetConnectionString("AgenticDatabase")
-                ?? throw new InvalidOperationException("Database connection string is missing.");
+            _connections = connections;
         }
 
         public async Task<TransferExecutionStatus> ExecuteAsync(
             TransferExecutionRequest request,
             CancellationToken cancellationToken = default)
         {
-            await using var connection = new SqlConnection(_connectionString);
-            await connection.OpenAsync(cancellationToken);
+            await using var connection = await _connections.OpenForTenantAsync(request.Command.TenantId, cancellationToken);
             try
             {
                 return await ExecuteSerializableAsync(connection, request, cancellationToken);
             }
             finally
             {
-                await ResetIsolationLevelAsync(connection);
-            }
-        }
-
-        /// <summary>
-        /// SQL Server keeps a session's isolation level when the connection goes back to the pool,
-        /// so a pooled connection would otherwise leak SERIALIZABLE into unrelated queries
-        /// (e.g. the READPAST work-queue claim, which then fails).
-        /// </summary>
-        private static async Task ResetIsolationLevelAsync(SqlConnection connection)
-        {
-            if (connection.State != ConnectionState.Open)
-            {
-                return;
-            }
-
-            try
-            {
-                await connection.ExecuteAsync("SET TRANSACTION ISOLATION LEVEL READ COMMITTED;");
-            }
-            catch (SqlException)
-            {
-                // The connection is unusable; make sure it is not handed out again with a stale level.
-                SqlConnection.ClearPool(connection);
+                await SqlSessionIsolation.ResetToReadCommittedAsync(connection);
             }
         }
 

@@ -25,6 +25,7 @@ namespace AgenticWorkflowPoC.Api.Services
         private readonly IHitlSessionRepository _hitlSessionRepository;
         private readonly ITenantAccessor _tenantAccessor;
         private readonly ChannelWriter<ResumedWorkflowEvent> _resumeSignals;
+        private readonly IAgentStatePublisher _statePublisher;
         private readonly TimeProvider _timeProvider;
         private readonly ILogger<AgentService> _logger;
 
@@ -35,6 +36,7 @@ namespace AgenticWorkflowPoC.Api.Services
             IHitlSessionRepository hitlSessionRepository,
             ITenantAccessor tenantAccessor,
             ChannelWriter<ResumedWorkflowEvent> resumeSignals,
+            IAgentStatePublisher statePublisher,
             TimeProvider timeProvider,
             ILogger<AgentService> logger)
         {
@@ -44,6 +46,7 @@ namespace AgenticWorkflowPoC.Api.Services
             _hitlSessionRepository = hitlSessionRepository;
             _tenantAccessor = tenantAccessor;
             _resumeSignals = resumeSignals;
+            _statePublisher = statePublisher;
             _timeProvider = timeProvider;
             _logger = logger;
         }
@@ -68,9 +71,9 @@ namespace AgenticWorkflowPoC.Api.Services
             var extraction = await _validator.ExtractAndValidateAsync(prompt, cancellationToken);
             if (!extraction.IsValid)
             {
-                return new RoutingOutcome.Rejected(
-                    sessionId,
-                    [.. extraction.Errors.Select(e => new RoutingError(e.Code.ToString(), e.Message))]);
+                var errors = extraction.Errors.Select(e => new RoutingError(e.Code.ToString(), e.Message)).ToArray();
+                await PublishStateAsync(tenantId, sessionId, WorkflowStage.Rejected, errors[0].Code, contextJson: null, cancellationToken);
+                return new RoutingOutcome.Rejected(sessionId, errors);
             }
 
             var command = extraction.Data;
@@ -82,21 +85,25 @@ namespace AgenticWorkflowPoC.Api.Services
             {
                 case TransferOutcomeKind.Completed:
                     _logger.LogInformation("Transfer completed for SessionId={SessionId}", sessionId);
+                    await PublishStateAsync(
+                        command.TenantId, sessionId, WorkflowStage.Completed, null, JsonSerializer.Serialize(command), cancellationToken);
                     return new RoutingOutcome.Completed(sessionId, outcome.Message);
 
                 case TransferOutcomeKind.Rejected:
-                    return new RoutingOutcome.Rejected(
-                        sessionId,
-                        [new RoutingError(outcome.RejectionCode?.ToString() ?? "DomainRejected", outcome.Message)]);
+                    var rejectionCode = outcome.RejectionCode?.ToString() ?? "DomainRejected";
+                    await PublishStateAsync(command.TenantId, sessionId, WorkflowStage.Rejected, rejectionCode, contextJson: null, cancellationToken);
+                    return new RoutingOutcome.Rejected(sessionId, [new RoutingError(rejectionCode, outcome.Message)]);
 
                 case TransferOutcomeKind.RequiresApproval when _hitlState is { IsSuspended: true, Context: { } context }:
                     // 3. Persist the immutable suspended context BEFORE releasing the HTTP thread with 202.
+                    //    This write stays synchronous (Chapter 4, 4.2): it is the source of truth for the approval.
+                    var serializedContext = JsonSerializer.Serialize(context, context.GetType());
                     var created = await _hitlSessionRepository.TryCreatePendingAsync(
                         new HitlSession(
                             sessionId,
                             command.TenantId,
                             _hitlState.Reason,
-                            JsonSerializer.Serialize(context, context.GetType()),
+                            serializedContext,
                             HitlSessionStatus.PendingReview,
                             _timeProvider.GetUtcNow()),
                         cancellationToken);
@@ -107,12 +114,29 @@ namespace AgenticWorkflowPoC.Api.Services
                     }
 
                     _logger.LogWarning("Transfer suspended for SessionId={SessionId}: {Reason}", sessionId, _hitlState.Reason);
+                    await PublishStateAsync(
+                        command.TenantId, sessionId, WorkflowStage.Suspended, null, serializedContext, cancellationToken);
                     return new RoutingOutcome.Suspended(sessionId, command.TenantId, _hitlState.Reason);
 
                 default:
                     throw new InvalidOperationException("The plugin required approval without setting the HITL state.");
             }
         }
+
+        /// <summary>
+        /// Offloads the projection update (Chapter 4). Not called for <see cref="SessionIdAlreadyUsed"/>:
+        /// that rejection belongs to the request, not to the session that already owns the id.
+        /// </summary>
+        private ValueTask PublishStateAsync(
+            string tenantId,
+            Guid sessionId,
+            WorkflowStage stage,
+            string? outcomeCode,
+            string? contextJson,
+            CancellationToken cancellationToken) =>
+            _statePublisher.PublishAsync(
+                new AgentStatePayload(tenantId, sessionId, stage, outcomeCode, contextJson, _timeProvider.GetUtcNow()),
+                cancellationToken);
 
         private static RoutingOutcome.Rejected SessionIdAlreadyUsed(Guid sessionId) =>
             new(sessionId, [new RoutingError("SessionIdAlreadyUsed", "This session id was already used; start a new session for a new transfer.")]);
@@ -151,8 +175,11 @@ namespace AgenticWorkflowPoC.Api.Services
 
             if (!isApproved)
             {
+                await PublishStateAsync(tenantId, sessionId, WorkflowStage.RejectedByOperator, null, null, cancellationToken);
                 return new ResumeOutcome.RejectedByOperator(sessionId);
             }
+
+            await PublishStateAsync(tenantId, sessionId, WorkflowStage.Approved, null, null, cancellationToken);
 
             // SQL first, signal second. If this write is lost (crash, cancelled request), the worker's
             // periodic sweep still picks the approved session up from the durable queue.

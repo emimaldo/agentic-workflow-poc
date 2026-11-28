@@ -1,6 +1,6 @@
 # AgenticWorkflowPoC
 
-Last updated: 2026-11-14
+Last updated: 2026-11-28
 
 Official companion Proof of Concept for the book **"Building Enterprise Agentic Workflows in .NET"**.
 
@@ -32,13 +32,22 @@ A tenant writes *"Transfer 12500.00 EUR to DE89 3704 0044 0532 0130 00"*.
    session ends `Invalidated` and nothing is executed. No LLM call happens on this path.
 7. **Atomic execution** — one `SERIALIZABLE` transaction with `UPDLOCK, HOLDLOCK`: account lock, idempotency by
    operation id, final guards, debit and transfer record.
+8. **State offload (Ch. 4)** — every outcome publishes an immutable `AgentStatePayload` (with its `TenantId`, never the
+   prompt) to a bounded `Channel` and returns. `AgentStateDrainWorker` drains it in batches into
+   `dbo.AgentWorkflowStates` with a fenced upsert (the generation comes from the lifecycle stage, so a late payload
+   never moves a session backwards), through a Polly v8 pipeline (retry, circuit breaker, timeout). A payload that
+   cannot be written goes to `dlq.AgentStateDeadLetters`; if SQL Server is down, the batch is retained and producers
+   wait. HITL suspensions and transfers are **not** offloaded: they stay synchronous.
+9. **Tenant isolation in SQL (Ch. 4)** — `IDbConnectionFactory` pins the tenant in `SESSION_CONTEXT` (read-only) and
+   Row-Level Security filters and blocks every tenant table. The HITL work-queue claim is the only cross-tenant query,
+   with a scope valid on `dbo.HitlSessions` alone.
 
 Repository structure
 --------------------
-- `src/AgenticWorkflowPoC.Api` — controllers, router (`AgentService`), extraction validator, HITL worker, DI.
+- `src/AgenticWorkflowPoC.Api` — controllers, router (`AgentService`), extraction validator, HITL worker, state channel and drain worker, DI.
 - `src/AgenticWorkflowPoC.Plugins` — `FinancialTransferPlugin`, `TransferPolicy`, `IHitlState`, ledger contracts.
-- `src/AgenticWorkflowPoC.Core` — entities (`TransferRequestPayload`, `EnrichedTransferCommand`, `HitlSession`, `TenantPolicy`) and interfaces.
-- `src/AgenticWorkflowPoC.Infrastructure` — Dapper + T-SQL persistence (`SqlLedger`, `SqlHitlSessionRepository`).
+- `src/AgenticWorkflowPoC.Core` — entities (`TransferRequestPayload`, `EnrichedTransferCommand`, `HitlSession`, `AgentStatePayload`, `TenantPolicy`) and interfaces.
+- `src/AgenticWorkflowPoC.Infrastructure` — Dapper + T-SQL persistence (`IDbConnectionFactory`, `SqlLedger`, `SqlHitlSessionRepository`, `SqlAgentStateStore`).
 - `tests/AgenticWorkflowPoC.Tests` — zero-token unit/E2E tests (`FakeChatClient`) and SQL Server tests (Testcontainers).
 
 Requirements
@@ -107,9 +116,24 @@ SQL Server (durable mode)
 - Fresh database: run `schema.sql`, then `scripts/seed-dev.sql` for dev data.
 - Upgrading an existing database: apply `scripts/001-…` (if `dbo.HitlSessions` is missing), `scripts/002-…`,
   `scripts/003-fintech-ledger.sql` (creates the ledger, drops the
-  former staff demo table), `scripts/004-hitl-serialized-context.sql` and `scripts/005-hitl-tenant-scoped-key.sql`
-  (HITL key becomes `(TenantId, SessionId)`), in order. All are idempotent.
-- Configure `ConnectionStrings:AgenticDatabase`, `TenantPolicies:{tenantId}:*` and the API keys outside source control.
+  former staff demo table), `scripts/004-hitl-serialized-context.sql`, `scripts/005-hitl-tenant-scoped-key.sql`
+  (HITL key becomes `(TenantId, SessionId)`), `scripts/006-retire-agent-sessions.sql`,
+  `scripts/007-agent-workflow-state.sql` (state projection and dead letter queue) and `scripts/008-tenant-rls.sql`
+  (Row-Level Security), in order. All are idempotent.
+- Configure `ConnectionStrings:AgenticDatabase` (validated at startup), `TenantPolicies:{tenantId}:*` and the API keys
+  outside source control.
+- **Row-Level Security filters every session, `sa` included.** To query tenant tables by hand, pin the tenant first:
+
+  ```sql
+  EXEC sys.sp_set_session_context @key = N'TenantId', @value = N'tenant-local';
+  SELECT SessionId, Stage, Generation, OutcomeCode, ContextJson, OccurredAt, UpdatedAt
+  FROM dbo.AgentWorkflowStates
+  ORDER BY UpdatedAt DESC;
+  ```
+
+- Dead letters (`dlq.AgentStateDeadLetters`, not tenant-filtered) keep the serialized payload and the SQL error
+  number, never the exception message. Once the cause is fixed, `scripts/dlq-replay-agent-state.sql` replays them
+  through the same fenced upsert.
 
 Debugging locally (Linux, macOS, Windows)
 -----------------------------------------
@@ -161,6 +185,8 @@ Configuration reference
 | `TenantPolicies:{tenantId}:OperatingAccountId` | Account debited for the tenant (never taken from the prompt). Unconfigured tenants fail closed. |
 | `TenantPolicies:{tenantId}:HitlThreshold / MaxPerTransfer / DailyLimit / AllowedCurrencies:{n}` | Deterministic financial policy. |
 | `HitlWorker:ChannelCapacity / SweepInterval` | Bounded resume-signal channel and durable-queue sweep (default 1024 / 30 s). |
+| `AgentStateOffload:Capacity / BatchSize` | Bounded state channel and drain batch (default 2048 / 64). |
+| `AgentStateOffload:MaxRetryAttempts / RetryBaseDelay / AttemptTimeout / BreakDuration / HoldDelay` | Drain resilience: retries (4, from 200 ms, exponential with jitter), per-attempt timeout (5 s), circuit break (15 s) and the pause while a batch is retained (5 s). |
 | `USE_FAKE_CHAT`, `FAKE_HIGH_VALUE_TRANSFER`, `DevLedger:Accounts:{n}:*` | Zero-token local mode. |
 
 Flow (Mermaid)
@@ -181,13 +207,21 @@ flowchart LR
   Sessions -->|ResumedWorkflowEvent| Channel[[Bounded Channel]]
   Channel --> Worker[HitlSessionWorker]
   Worker -->|Bounded Re-evaluation| Plugin
+  Router -.->|AgentStatePayload| StateChannel[[Bounded state Channel]]
+  Worker -.->|AgentStatePayload| StateChannel
+  StateChannel --> Drain[AgentStateDrainWorker]
+  Drain -->|Polly v8, fenced upsert| States[(AgentWorkflowStates)]
+  Drain -->|exhausted or non-transient| DLQ[(dlq.AgentStateDeadLetters)]
 ```
 
 Testing
 -------
 - Unit/E2E tests are zero-token: `FakeChatClient` replaces the model and records the `ChatOptions` it receives.
-- `Integration/SqlPersistenceTests` run the shipped T-SQL against SQL Server 2022 via Testcontainers (Docker required;
-  set `SKIP_DOCKER_TESTS=true` to skip them explicitly).
+- `Integration/SqlPersistenceTests`, `AgentStateStoreSqlTests` and `TenantRlsSqlTests` run the shipped T-SQL against
+  SQL Server 2022 via Testcontainers (Docker required; set `SKIP_DOCKER_TESTS=true` to skip them explicitly): fenced
+  upserts under concurrency, the pooled-isolation errata, the dead letter replay and Row-Level Security per table.
+- `Services/AgentStateDrainWorkerTests` script store failures to prove retries, dead-lettering, and that nothing is
+  discarded (and producers wait) while SQL Server is down.
 
 ```bash
 dotnet test tests/AgenticWorkflowPoC.Tests --filter FullyQualifiedName~BoundedReevaluation

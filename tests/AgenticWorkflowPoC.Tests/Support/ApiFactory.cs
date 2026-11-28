@@ -27,6 +27,11 @@ namespace AgenticWorkflowPoC.Tests.Support
             IDictionary<string, string?>? extraConfiguration = null) =>
             factory.WithWebHostBuilder(builder =>
             {
+                // Host settings reach Program before it decides what to register; ConfigureAppConfiguration
+                // is applied too late for that decision, and SQL persistence validates its connection string
+                // at startup (there is no appsettings.Development.json on CI).
+                builder.UseSetting("USE_FAKE_CHAT", "true");
+
                 builder.ConfigureAppConfiguration((_, configuration) =>
                 {
                     var settings = new Dictionary<string, string?>

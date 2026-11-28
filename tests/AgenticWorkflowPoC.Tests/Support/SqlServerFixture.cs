@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Dapper;
 using Microsoft.Data.SqlClient;
-using Microsoft.Extensions.Configuration;
+using AgenticWorkflowPoC.Infrastructure.Persistence;
 using Testcontainers.MsSql;
 using Xunit;
 
@@ -59,7 +59,8 @@ namespace AgenticWorkflowPoC.Tests.Support
 
         public string ConnectionString { get; private set; } = string.Empty;
 
-        public IConfiguration Configuration { get; private set; } = new ConfigurationBuilder().Build();
+        /// <summary>The same connection factory the API uses: tenant scope pinned in SESSION_CONTEXT.</summary>
+        public IDbConnectionFactory Connections { get; private set; } = null!;
 
         public async Task InitializeAsync()
         {
@@ -74,7 +75,7 @@ namespace AgenticWorkflowPoC.Tests.Support
             await using (var master = new SqlConnection(_container.GetConnectionString()))
             {
                 await master.OpenAsync();
-                foreach (var script in new[] { "schema.sql", "scripts/003-fintech-ledger.sql", "scripts/004-hitl-serialized-context.sql", "scripts/005-hitl-tenant-scoped-key.sql" })
+                foreach (var script in new[] { "schema.sql", "scripts/003-fintech-ledger.sql", "scripts/004-hitl-serialized-context.sql", "scripts/005-hitl-tenant-scoped-key.sql", "scripts/006-retire-agent-sessions.sql", "scripts/007-agent-workflow-state.sql", "scripts/008-tenant-rls.sql" })
                 {
                     await ExecuteScriptAsync(master, script);
                 }
@@ -85,9 +86,7 @@ namespace AgenticWorkflowPoC.Tests.Support
                 InitialCatalog = "AgenticPoC"
             }.ConnectionString;
 
-            Configuration = new ConfigurationBuilder()
-                .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:AgenticDatabase"] = ConnectionString })
-                .Build();
+            Connections = new SqlConnectionFactory(ConnectionString);
         }
 
         public async Task DisposeAsync()
@@ -98,6 +97,10 @@ namespace AgenticWorkflowPoC.Tests.Support
             }
         }
 
+        /// <summary>
+        /// An unscoped connection: Row-Level Security shows it no tenant rows. Use it for the DLQ and for
+        /// catalog queries; use <see cref="Connections"/> for anything tenant-owned.
+        /// </summary>
         public async Task<SqlConnection> OpenAsync()
         {
             var connection = new SqlConnection(ConnectionString);
@@ -107,7 +110,7 @@ namespace AgenticWorkflowPoC.Tests.Support
 
         public async Task SeedAccountAsync(string tenantId, string accountId, string currency, decimal balance, bool frozen = false)
         {
-            await using var connection = await OpenAsync();
+            await using var connection = await Connections.OpenForTenantAsync(tenantId);
             await connection.ExecuteAsync(
                 "INSERT INTO dbo.Accounts (TenantId, AccountId, Currency, Balance, IsFrozen) VALUES (@tenantId, @accountId, @currency, @balance, @frozen);",
                 new { tenantId, accountId, currency, balance, frozen });
@@ -115,10 +118,18 @@ namespace AgenticWorkflowPoC.Tests.Support
 
         public async Task<decimal> GetBalanceAsync(string tenantId, string accountId)
         {
-            await using var connection = await OpenAsync();
+            await using var connection = await Connections.OpenForTenantAsync(tenantId);
             return await connection.ExecuteScalarAsync<decimal>(
                 "SELECT Balance FROM dbo.Accounts WHERE TenantId = @tenantId AND AccountId = @accountId;",
                 new { tenantId, accountId });
+        }
+
+        /// <summary>Runs a repository script against the test database, as an operator would.</summary>
+        public async Task RunScriptAsync(string relativePath)
+        {
+            await using var connection = new SqlConnection(_container!.GetConnectionString());
+            await connection.OpenAsync();
+            await ExecuteScriptAsync(connection, relativePath);
         }
 
         /// <summary>
@@ -148,6 +159,10 @@ namespace AgenticWorkflowPoC.Tests.Support
             {
                 sql = sql.Replace("USE AgenticPoC;", $"USE [{targetDatabase}];", StringComparison.Ordinal);
             }
+
+            // Run the scripts the way an operator does with sqlcmd, whose sessions start with QUOTED_IDENTIFIER OFF
+            // (SqlClient defaults to ON, which hid a filtered-index failure in migration 007).
+            await connection.ExecuteAsync("SET QUOTED_IDENTIFIER OFF;");
 
             foreach (var batch in GoSeparator().Split(sql).Where(b => !string.IsNullOrWhiteSpace(b)))
             {

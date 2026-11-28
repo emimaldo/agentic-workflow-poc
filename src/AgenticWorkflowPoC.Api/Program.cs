@@ -4,13 +4,14 @@ using AgenticWorkflowPoC.Api.Configuration;
 using AgenticWorkflowPoC.Api.Development;
 using AgenticWorkflowPoC.Api.Security;
 using AgenticWorkflowPoC.Api.Services;
+using AgenticWorkflowPoC.Core.Entities;
 using AgenticWorkflowPoC.Core.Interfaces;
-using AgenticWorkflowPoC.Infrastructure.Persistence;
 using AgenticWorkflowPoC.Plugins.Financial;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Polly;
 
 var builder = WebApplication.CreateBuilder( args );
 
@@ -19,11 +20,15 @@ var builder = WebApplication.CreateBuilder( args );
 builder.Services.AddControllers().AddNewtonsoftJson();
 builder.Services.AddEndpointsApiExplorer();
 
-// 2. Infrastructure (SQL Server via Dapper)
-builder.Services.AddScoped<IAgentSessionRepository, SqlAgentSessionRepo>();
-builder.Services.AddScoped<IHitlSessionRepository, SqlHitlSessionRepository>();
-builder.Services.AddScoped<ILedgerReader, SqlLedgerReader>();
-builder.Services.AddScoped<ITransferExecutor, SqlTransferExecutor>();
+// Development override (see the end of this file): fake model and in-memory stores, no SQL Server.
+var useFakeChat = builder.Configuration["USE_FAKE_CHAT"] == "true";
+
+// 2. Infrastructure (SQL Server via Dapper, Chapter 4 connection factory)
+if (!useFakeChat)
+{
+    builder.Services.AddSqlPersistence(builder.Configuration);
+}
+
 builder.Services.AddHostedService<HitlSessionWorker>();
 
 // HITL resume signals (Chapter 3): bounded channel used only as a wake-up trigger after the
@@ -33,6 +38,24 @@ builder.Services.AddSingleton(sp =>
     ResumeSignalChannel.Create(sp.GetRequiredService<IOptions<HitlWorkerOptions>>().Value.ChannelCapacity));
 builder.Services.AddSingleton(sp => sp.GetRequiredService<Channel<ResumedWorkflowEvent>>().Reader);
 builder.Services.AddSingleton(sp => sp.GetRequiredService<Channel<ResumedWorkflowEvent>>().Writer);
+
+// Workflow-state offload (Chapter 4): the request publishes to a bounded channel and returns; a background
+// worker persists the projection. HITL suspensions and transfers are NOT offloaded: they stay synchronous.
+builder.Services.Configure<AgentStateOffloadOptions>(builder.Configuration.GetSection(AgentStateOffloadOptions.SectionName));
+builder.Services.AddSingleton(sp =>
+    AgentStateChannel.Create(sp.GetRequiredService<IOptions<AgentStateOffloadOptions>>().Value.Capacity));
+builder.Services.AddSingleton(sp => sp.GetRequiredService<Channel<AgentStatePayload>>().Reader);
+builder.Services.AddSingleton(sp => sp.GetRequiredService<Channel<AgentStatePayload>>().Writer);
+builder.Services.AddSingleton<IAgentStatePublisher, ChannelAgentStatePublisher>();
+
+// Drain worker: Polly v8 pipeline (retry + circuit breaker + timeout) and a dead letter queue (Chapter 4, 4.4).
+// The resilience enricher tags Polly's metrics, which the observability chapter exports.
+builder.Services.AddResilienceEnricher();
+builder.Services.AddResiliencePipeline(AgentStateDrainWorker.PipelineName, (pipeline, context) =>
+    AgentStateResilience.Configure(
+        pipeline,
+        context.ServiceProvider.GetRequiredService<IOptions<AgentStateOffloadOptions>>().Value));
+builder.Services.AddHostedService<AgentStateDrainWorker>();
 
 builder.Services
     .AddAuthentication(ApiKeyAuthenticationHandler.SchemeName)
@@ -56,14 +79,14 @@ builder.Services.AddAgenticWorkflow(modelId, endpoint);
 
 // Development override: when USE_FAKE_CHAT=true the app registers a deterministic fake IChatClient
 // and in-memory HITL/ledger stores, so local runs and HTTP tests work without Ollama or SQL Server.
-if (builder.Configuration["USE_FAKE_CHAT"] == "true")
+if (useFakeChat)
 {
     var highValue = builder.Configuration["FAKE_HIGH_VALUE_TRANSFER"] != "false";
     builder.Services.RemoveAll<IChatClient>();
     builder.Services.AddSingleton<IChatClient>(
         highValue ? FakeChatClient.HighValueTransfer() : FakeChatClient.LowValueTransfer());
-    builder.Services.RemoveAll<IHitlSessionRepository>();
     builder.Services.AddSingleton<IHitlSessionRepository, InMemoryHitlSessionRepository>();
+    builder.Services.AddSingleton<IAgentStateStore, InMemoryAgentStateStore>();
 
     var ledger = new InMemoryLedger();
     foreach (var account in builder.Configuration.GetSection("DevLedger:Accounts").GetChildren())
@@ -75,8 +98,6 @@ if (builder.Configuration["USE_FAKE_CHAT"] == "true")
             decimal.Parse(account["Balance"] ?? "0", CultureInfo.InvariantCulture));
     }
 
-    builder.Services.RemoveAll<ILedgerReader>();
-    builder.Services.RemoveAll<ITransferExecutor>();
     builder.Services.AddSingleton(ledger);
     builder.Services.AddSingleton<ILedgerReader>(sp => sp.GetRequiredService<InMemoryLedger>());
     builder.Services.AddSingleton<ITransferExecutor>(sp => sp.GetRequiredService<InMemoryLedger>());
