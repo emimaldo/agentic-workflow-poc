@@ -75,7 +75,7 @@ namespace AgenticWorkflowPoC.Tests.Support
             await using (var master = new SqlConnection(_container.GetConnectionString()))
             {
                 await master.OpenAsync();
-                foreach (var script in new[] { "schema.sql", "scripts/003-fintech-ledger.sql", "scripts/004-hitl-serialized-context.sql", "scripts/005-hitl-tenant-scoped-key.sql", "scripts/006-retire-agent-sessions.sql", "scripts/007-agent-workflow-state.sql" })
+                foreach (var script in new[] { "schema.sql", "scripts/003-fintech-ledger.sql", "scripts/004-hitl-serialized-context.sql", "scripts/005-hitl-tenant-scoped-key.sql", "scripts/006-retire-agent-sessions.sql", "scripts/007-agent-workflow-state.sql", "scripts/008-tenant-rls.sql" })
                 {
                     await ExecuteScriptAsync(master, script);
                 }
@@ -97,6 +97,10 @@ namespace AgenticWorkflowPoC.Tests.Support
             }
         }
 
+        /// <summary>
+        /// An unscoped connection: Row-Level Security shows it no tenant rows. Use it for the DLQ and for
+        /// catalog queries; use <see cref="Connections"/> for anything tenant-owned.
+        /// </summary>
         public async Task<SqlConnection> OpenAsync()
         {
             var connection = new SqlConnection(ConnectionString);
@@ -106,7 +110,7 @@ namespace AgenticWorkflowPoC.Tests.Support
 
         public async Task SeedAccountAsync(string tenantId, string accountId, string currency, decimal balance, bool frozen = false)
         {
-            await using var connection = await OpenAsync();
+            await using var connection = await Connections.OpenForTenantAsync(tenantId);
             await connection.ExecuteAsync(
                 "INSERT INTO dbo.Accounts (TenantId, AccountId, Currency, Balance, IsFrozen) VALUES (@tenantId, @accountId, @currency, @balance, @frozen);",
                 new { tenantId, accountId, currency, balance, frozen });
@@ -114,7 +118,7 @@ namespace AgenticWorkflowPoC.Tests.Support
 
         public async Task<decimal> GetBalanceAsync(string tenantId, string accountId)
         {
-            await using var connection = await OpenAsync();
+            await using var connection = await Connections.OpenForTenantAsync(tenantId);
             return await connection.ExecuteScalarAsync<decimal>(
                 "SELECT Balance FROM dbo.Accounts WHERE TenantId = @tenantId AND AccountId = @accountId;",
                 new { tenantId, accountId });

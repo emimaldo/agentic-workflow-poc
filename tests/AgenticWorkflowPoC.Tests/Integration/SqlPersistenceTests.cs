@@ -115,7 +115,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
             var executed = Guid.NewGuid();
             await executor.ExecuteAsync(Request(tenant, executed, 300m));
             await executor.ExecuteAsync(Request(otherTenant, Guid.NewGuid(), 700m));
-            await using (var connection = await _sql.OpenAsync())
+            await using (var connection = await _sql.Connections.OpenForTenantAsync(tenant))
             {
                 await connection.ExecuteAsync(
                     "INSERT INTO dbo.BlockedBeneficiaries (TenantId, Iban, BlockedAt) VALUES (@tenant, @Iban, SYSDATETIMEOFFSET());",
@@ -271,7 +271,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
 
         private async Task<int> CountTransfersAsync(string tenant)
         {
-            await using var connection = await _sql.OpenAsync();
+            await using var connection = await _sql.Connections.OpenForTenantAsync(tenant);
             return await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM dbo.Transfers WHERE TenantId = @tenant;", new { tenant });
         }
     }
