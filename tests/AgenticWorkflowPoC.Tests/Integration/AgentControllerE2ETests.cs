@@ -7,8 +7,10 @@ using System.Threading.Tasks;
 using AgenticWorkflowPoC.Api.Development;
 using AgenticWorkflowPoC.Api.Models;
 using AgenticWorkflowPoC.Core.Entities;
+using AgenticWorkflowPoC.Core.Interfaces;
 using AgenticWorkflowPoC.Tests.Support;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace AgenticWorkflowPoC.Tests.Integration
@@ -63,6 +65,47 @@ namespace AgenticWorkflowPoC.Tests.Integration
 
             var second = await admin.PostAsJsonAsync($"{sessionPath}/resume", new { IsApproved = true });
             Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        }
+
+        [Fact]
+        public async Task WorkflowStateProjection_FollowsTheSessionToCompleted_OffTheRequestPath()
+        {
+            var scenario = new TransferScenario(FakeChatClient.HighValueTransfer());
+            var factory = ApiFactory.Create(_factory, scenario);
+            var store = factory.Services.GetRequiredService<IAgentStateStore>();
+            var sessionId = Guid.NewGuid();
+            var sessionPath = $"/api/v1/tenants/{TransferScenario.TenantA}/sessions/{sessionId}";
+
+            var invoke = await ApiFactory.CreateClient(factory, ApiFactory.UserKeyA)
+                .PostAsJsonAsync("/api/agent/invoke", new { SessionId = sessionId, Prompt = FakeChatClient.HighValueIntent });
+            Assert.Equal(HttpStatusCode.Accepted, invoke.StatusCode);
+            var suspended = await WaitForStageAsync(store, sessionId, WorkflowStage.Suspended);
+            Assert.Contains(FakeChatClient.DestinationIban, suspended.ContextJson);
+
+            await ApiFactory.CreateClient(factory, ApiFactory.AdminKeyA)
+                .PostAsJsonAsync($"{sessionPath}/resume", new { IsApproved = true });
+
+            // The drain worker writes the projection in the background; the context captured at suspension stays.
+            var completed = await WaitForStageAsync(store, sessionId, WorkflowStage.Completed);
+            Assert.Equal(4, completed.Generation);
+            Assert.Equal(suspended.ContextJson, completed.ContextJson);
+            Assert.DoesNotContain(FakeChatClient.HighValueIntent, completed.ContextJson);
+        }
+
+        private static async Task<AgentWorkflowState> WaitForStageAsync(IAgentStateStore store, Guid sessionId, WorkflowStage stage)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (true)
+            {
+                var state = await store.GetAsync(TransferScenario.TenantA, sessionId);
+                if (state?.Stage == stage)
+                {
+                    return state;
+                }
+
+                Assert.True(DateTime.UtcNow < deadline, $"Projection did not reach {stage}; last stage: {state?.Stage}.");
+                await Task.Delay(20);
+            }
         }
 
         [Fact]

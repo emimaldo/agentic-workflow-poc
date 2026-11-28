@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Polly;
 
 var builder = WebApplication.CreateBuilder( args );
 
@@ -46,6 +47,15 @@ builder.Services.AddSingleton(sp =>
 builder.Services.AddSingleton(sp => sp.GetRequiredService<Channel<AgentStatePayload>>().Reader);
 builder.Services.AddSingleton(sp => sp.GetRequiredService<Channel<AgentStatePayload>>().Writer);
 builder.Services.AddSingleton<IAgentStatePublisher, ChannelAgentStatePublisher>();
+
+// Drain worker: Polly v8 pipeline (retry + circuit breaker + timeout) and a dead letter queue (Chapter 4, 4.4).
+// The resilience enricher tags Polly's metrics, which the observability chapter exports.
+builder.Services.AddResilienceEnricher();
+builder.Services.AddResiliencePipeline(AgentStateDrainWorker.PipelineName, (pipeline, context) =>
+    AgentStateResilience.Configure(
+        pipeline,
+        context.ServiceProvider.GetRequiredService<IOptions<AgentStateOffloadOptions>>().Value));
+builder.Services.AddHostedService<AgentStateDrainWorker>();
 
 builder.Services
     .AddAuthentication(ApiKeyAuthenticationHandler.SchemeName)

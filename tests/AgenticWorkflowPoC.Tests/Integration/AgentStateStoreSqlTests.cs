@@ -118,6 +118,30 @@ namespace AgenticWorkflowPoC.Tests.Integration
         }
 
         [DockerFact]
+        public async Task DlqReplay_AppliesPendingPayloadsThroughTheFence_AndMarksThemReplayed()
+        {
+            var store = new SqlAgentStateStore(_sql.Connections);
+            var tenant = NewTenant();
+            var (behind, missing) = (Guid.NewGuid(), Guid.NewGuid());
+
+            // "behind" already reached Completed; its dead-lettered Suspended is older and must not win.
+            await store.UpsertAsync(Payload(tenant, behind, WorkflowStage.Completed, T0.AddMinutes(5)));
+            await store.DeadLetterAsync(new AgentStateDeadLetter(Payload(tenant, behind, WorkflowStage.Suspended, T0, Context), "SqlException", 1205, 5, T0));
+            // "missing" never reached the projection.
+            await store.DeadLetterAsync(new AgentStateDeadLetter(Payload(tenant, missing, WorkflowStage.Suspended, T0, Context), "SqlException", 1205, 5, T0));
+
+            await _sql.RunScriptAsync("scripts/dlq-replay-agent-state.sql");
+
+            Assert.Equal(WorkflowStage.Completed, (await store.GetAsync(tenant, behind))?.Stage);
+            var replayed = await store.GetAsync(tenant, missing);
+            Assert.Equal((WorkflowStage.Suspended, Context), (replayed?.Stage, replayed?.ContextJson));
+
+            await using var connection = await _sql.OpenAsync();
+            Assert.Equal(0, await connection.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM dlq.AgentStateDeadLetters WHERE TenantId = @tenant AND ReplayedAt IS NULL;", new { tenant }));
+        }
+
+        [DockerFact]
         public async Task Migrations_006And007_UpgradeALegacyDatabase_AndAreIdempotent()
         {
             var connectionString = await _sql.CreateDatabaseFromScriptsAsync(

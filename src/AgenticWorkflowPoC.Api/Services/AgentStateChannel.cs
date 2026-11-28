@@ -12,6 +12,20 @@ namespace AgenticWorkflowPoC.Api.Services
 
         /// <summary>Maximum payloads the drain worker reads per round before writing them.</summary>
         public int BatchSize { get; set; } = 64;
+
+        /// <summary>Retries of a transient failure, with exponential backoff and jitter.</summary>
+        public int MaxRetryAttempts { get; set; } = 4;
+
+        public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromMilliseconds(200);
+
+        /// <summary>Timeout of each single upsert attempt.</summary>
+        public TimeSpan AttemptTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+        /// <summary>How long the circuit stays open once SQL Server looks down (Polly minimum: 500 ms).</summary>
+        public TimeSpan BreakDuration { get; set; } = TimeSpan.FromSeconds(15);
+
+        /// <summary>Pause between attempts while a batch is retained because SQL Server is unreachable.</summary>
+        public TimeSpan HoldDelay { get; set; } = TimeSpan.FromSeconds(5);
     }
 
     public static class AgentStateChannel

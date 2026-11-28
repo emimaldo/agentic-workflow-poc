@@ -124,6 +124,14 @@ namespace AgenticWorkflowPoC.Tests.Support
                 new { tenantId, accountId });
         }
 
+        /// <summary>Runs a repository script against the test database, as an operator would.</summary>
+        public async Task RunScriptAsync(string relativePath)
+        {
+            await using var connection = new SqlConnection(_container!.GetConnectionString());
+            await connection.OpenAsync();
+            await ExecuteScriptAsync(connection, relativePath);
+        }
+
         /// <summary>
         /// Creates <paramref name="database"/> and applies <paramref name="scripts"/> to it in order
         /// (the scripts' <c>USE AgenticPoC</c> is redirected), returning its connection string.
