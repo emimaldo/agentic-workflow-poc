@@ -72,6 +72,19 @@ namespace AgenticWorkflowPoC.Tests.Support
         public StaticTenantPolicyProvider Policies { get; } = new();
         public FixedTenantAccessor Tenant { get; }
         public Channel<ResumedWorkflowEvent> ResumeSignals { get; } = ResumeSignalChannel.Create(capacity: 16);
+        public Channel<AgentStatePayload> StateChannel { get; } = AgentStateChannel.Create(capacity: 256);
+
+        /// <summary>Everything published to the state channel so far, in order (drains the channel).</summary>
+        public List<AgentStatePayload> PublishedStates()
+        {
+            var published = new List<AgentStatePayload>();
+            while (StateChannel.Reader.TryRead(out var payload))
+            {
+                published.Add(payload);
+            }
+
+            return published;
+        }
 
         public TenantPolicy PolicyA => Policies.Policies[TenantA];
 
@@ -104,6 +117,7 @@ namespace AgenticWorkflowPoC.Tests.Support
                 Repository,
                 Tenant,
                 ResumeSignals.Writer,
+                CreateStatePublisher(),
                 Time,
                 NullLogger<AgentService>.Instance);
 
@@ -111,8 +125,12 @@ namespace AgenticWorkflowPoC.Tests.Support
             new(
                 Repository,
                 CreatePlugin(new HitlStateService(), executor),
+                CreateStatePublisher(),
                 Time,
                 NullLogger<HitlWorkProcessor>.Instance);
+
+        public IAgentStatePublisher CreateStatePublisher() =>
+            new ChannelAgentStatePublisher(StateChannel.Writer, NullLogger<ChannelAgentStatePublisher>.Instance);
 
         public static EnrichedTransferCommand Command(
             decimal amount,

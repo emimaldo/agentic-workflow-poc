@@ -12,17 +12,20 @@ namespace AgenticWorkflowPoC.Api.Services
 
         private readonly IHitlSessionRepository _repository;
         private readonly FinancialTransferPlugin _transferPlugin;
+        private readonly IAgentStatePublisher _statePublisher;
         private readonly TimeProvider _timeProvider;
         private readonly ILogger<HitlWorkProcessor> _logger;
 
         public HitlWorkProcessor(
             IHitlSessionRepository repository,
             FinancialTransferPlugin transferPlugin,
+            IAgentStatePublisher statePublisher,
             TimeProvider timeProvider,
             ILogger<HitlWorkProcessor> logger)
         {
             _repository = repository;
             _transferPlugin = transferPlugin;
+            _statePublisher = statePublisher;
             _timeProvider = timeProvider;
             _logger = logger;
         }
@@ -34,6 +37,9 @@ namespace AgenticWorkflowPoC.Api.Services
             {
                 return false;
             }
+
+            // A reclaimed lease publishes Processing again; the later OccurredAt wins within the generation.
+            await PublishAsync(session, WorkflowStage.Processing, null, cancellationToken);
 
             EnrichedTransferCommand? command;
             try
@@ -83,11 +89,15 @@ namespace AgenticWorkflowPoC.Api.Services
 
                 // Bounded Re-evaluation failed: the domain changed since approval. Terminal, nothing executed.
                 var reason = $"{outcome.RejectionCode}: {outcome.Message}";
-                if (!await _repository.TryInvalidateAsync(
+                if (await _repository.TryInvalidateAsync(
                         session.TenantId,
                         session.SessionId,
                         reason.Length <= 200 ? reason : reason[..200],
                         cancellationToken))
+                {
+                    await PublishAsync(session, WorkflowStage.Invalidated, outcome.RejectionCode?.ToString(), cancellationToken);
+                }
+                else
                 {
                     _logger.LogWarning("HITL session {SessionId} could not be invalidated.", session.SessionId);
                 }
@@ -168,7 +178,21 @@ namespace AgenticWorkflowPoC.Api.Services
                     "HITL session {SessionId} could not transition from Processing to {Status}.",
                     session.SessionId,
                     nextStatus);
+                return;
             }
+
+            var stage = nextStatus switch
+            {
+                HitlSessionStatus.Completed => WorkflowStage.Completed,
+                HitlSessionStatus.Failed => WorkflowStage.Failed,
+                _ => throw new ArgumentOutOfRangeException(nameof(nextStatus), nextStatus, "Not a terminal worker status.")
+            };
+            await PublishAsync(session, stage, null, cancellationToken);
         }
+
+        private ValueTask PublishAsync(HitlSession session, WorkflowStage stage, string? outcomeCode, CancellationToken cancellationToken) =>
+            _statePublisher.PublishAsync(
+                new AgentStatePayload(session.TenantId, session.SessionId, stage, outcomeCode, null, _timeProvider.GetUtcNow()),
+                cancellationToken);
     }
 }

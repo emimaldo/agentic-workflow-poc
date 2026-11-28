@@ -4,6 +4,7 @@ using AgenticWorkflowPoC.Api.Configuration;
 using AgenticWorkflowPoC.Api.Development;
 using AgenticWorkflowPoC.Api.Security;
 using AgenticWorkflowPoC.Api.Services;
+using AgenticWorkflowPoC.Core.Entities;
 using AgenticWorkflowPoC.Core.Interfaces;
 using AgenticWorkflowPoC.Plugins.Financial;
 using Microsoft.AspNetCore.Authentication;
@@ -36,6 +37,15 @@ builder.Services.AddSingleton(sp =>
     ResumeSignalChannel.Create(sp.GetRequiredService<IOptions<HitlWorkerOptions>>().Value.ChannelCapacity));
 builder.Services.AddSingleton(sp => sp.GetRequiredService<Channel<ResumedWorkflowEvent>>().Reader);
 builder.Services.AddSingleton(sp => sp.GetRequiredService<Channel<ResumedWorkflowEvent>>().Writer);
+
+// Workflow-state offload (Chapter 4): the request publishes to a bounded channel and returns; a background
+// worker persists the projection. HITL suspensions and transfers are NOT offloaded: they stay synchronous.
+builder.Services.Configure<AgentStateOffloadOptions>(builder.Configuration.GetSection(AgentStateOffloadOptions.SectionName));
+builder.Services.AddSingleton(sp =>
+    AgentStateChannel.Create(sp.GetRequiredService<IOptions<AgentStateOffloadOptions>>().Value.Capacity));
+builder.Services.AddSingleton(sp => sp.GetRequiredService<Channel<AgentStatePayload>>().Reader);
+builder.Services.AddSingleton(sp => sp.GetRequiredService<Channel<AgentStatePayload>>().Writer);
+builder.Services.AddSingleton<IAgentStatePublisher, ChannelAgentStatePublisher>();
 
 builder.Services
     .AddAuthentication(ApiKeyAuthenticationHandler.SchemeName)
