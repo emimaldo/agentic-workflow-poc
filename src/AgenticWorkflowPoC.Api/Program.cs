@@ -5,7 +5,6 @@ using AgenticWorkflowPoC.Api.Development;
 using AgenticWorkflowPoC.Api.Security;
 using AgenticWorkflowPoC.Api.Services;
 using AgenticWorkflowPoC.Core.Interfaces;
-using AgenticWorkflowPoC.Infrastructure.Persistence;
 using AgenticWorkflowPoC.Plugins.Financial;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.AI;
@@ -23,7 +22,6 @@ builder.Services.AddEndpointsApiExplorer();
 var useFakeChat = builder.Configuration["USE_FAKE_CHAT"] == "true";
 
 // 2. Infrastructure (SQL Server via Dapper, Chapter 4 connection factory)
-builder.Services.AddScoped<IAgentSessionRepository, SqlAgentSessionRepo>();
 if (!useFakeChat)
 {
     builder.Services.AddSqlPersistence(builder.Configuration);
