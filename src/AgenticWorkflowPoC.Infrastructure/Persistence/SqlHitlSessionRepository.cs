@@ -5,7 +5,6 @@ using AgenticWorkflowPoC.Core.Entities;
 using AgenticWorkflowPoC.Core.Interfaces;
 using Dapper;
 using Microsoft.Data.SqlClient;
-using Microsoft.Extensions.Configuration;
 
 namespace AgenticWorkflowPoC.Infrastructure.Persistence
 {
@@ -16,12 +15,11 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
             ExecutionAttempts, ProcessingStartedAt, ResolvedBy, ResolvedAt, InvalidationReason
             """;
 
-        private readonly string _connectionString;
+        private readonly IDbConnectionFactory _connections;
 
-        public SqlHitlSessionRepository(IConfiguration configuration)
+        public SqlHitlSessionRepository(IDbConnectionFactory connections)
         {
-            _connectionString = configuration.GetConnectionString("AgenticDatabase")
-                ?? throw new InvalidOperationException("Database connection string is missing.");
+            _connections = connections;
         }
 
         public async Task<HitlSession?> GetAsync(string tenantId, Guid sessionId, CancellationToken cancellationToken = default)
@@ -32,7 +30,7 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                 WHERE TenantId = @TenantId AND SessionId = @SessionId;
                 """;
 
-            await using var connection = new SqlConnection(_connectionString);
+            await using var connection = await _connections.OpenForTenantAsync(tenantId, cancellationToken);
             var row = await connection.QuerySingleOrDefaultAsync<HitlSessionRow>(
                 new CommandDefinition(sql, new { TenantId = tenantId, SessionId = sessionId }, cancellationToken: cancellationToken));
 
@@ -48,7 +46,7 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                     (@SessionId, @TenantId, @Reason, @SerializedContext, @Status, @SuspendedAt, 0);
                 """;
 
-            await using var connection = new SqlConnection(_connectionString);
+            await using var connection = await _connections.OpenForTenantAsync(session.TenantId, cancellationToken);
             try
             {
                 await connection.ExecuteAsync(new CommandDefinition(
@@ -96,7 +94,7 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                 WHERE TenantId = @TenantId AND SessionId = @SessionId AND Status = @PendingReview;
                 """;
 
-            await using var connection = new SqlConnection(_connectionString);
+            await using var connection = await _connections.OpenForTenantAsync(tenantId, cancellationToken);
             var affectedRows = await connection.ExecuteAsync(new CommandDefinition(
                 sql,
                 new
@@ -130,7 +128,7 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                 WHERE TenantId = @TenantId AND SessionId = @SessionId AND Status = @ExpectedStatus;
                 """;
 
-            await using var connection = new SqlConnection(_connectionString);
+            await using var connection = await _connections.OpenForTenantAsync(tenantId, cancellationToken);
             var affectedRows = await connection.ExecuteAsync(new CommandDefinition(
                 sql,
                 new
@@ -159,7 +157,7 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                 WHERE TenantId = @TenantId AND SessionId = @SessionId AND Status = @Processing;
                 """;
 
-            await using var connection = new SqlConnection(_connectionString);
+            await using var connection = await _connections.OpenForTenantAsync(tenantId, cancellationToken);
             var affectedRows = await connection.ExecuteAsync(new CommandDefinition(
                 sql,
                 new
@@ -203,7 +201,7 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                        INSERTED.ResolvedBy, INSERTED.ResolvedAt, INSERTED.InvalidationReason;
                 """;
 
-            await using var connection = new SqlConnection(_connectionString);
+            await using var connection = await _connections.OpenForHitlClaimAsync(cancellationToken);
             var row = await connection.QuerySingleOrDefaultAsync<HitlSessionRow>(new CommandDefinition(
                 sql,
                 new

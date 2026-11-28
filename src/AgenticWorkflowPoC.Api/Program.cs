@@ -19,11 +19,16 @@ var builder = WebApplication.CreateBuilder( args );
 builder.Services.AddControllers().AddNewtonsoftJson();
 builder.Services.AddEndpointsApiExplorer();
 
-// 2. Infrastructure (SQL Server via Dapper)
+// Development override (see the end of this file): fake model and in-memory stores, no SQL Server.
+var useFakeChat = builder.Configuration["USE_FAKE_CHAT"] == "true";
+
+// 2. Infrastructure (SQL Server via Dapper, Chapter 4 connection factory)
 builder.Services.AddScoped<IAgentSessionRepository, SqlAgentSessionRepo>();
-builder.Services.AddScoped<IHitlSessionRepository, SqlHitlSessionRepository>();
-builder.Services.AddScoped<ILedgerReader, SqlLedgerReader>();
-builder.Services.AddScoped<ITransferExecutor, SqlTransferExecutor>();
+if (!useFakeChat)
+{
+    builder.Services.AddSqlPersistence(builder.Configuration);
+}
+
 builder.Services.AddHostedService<HitlSessionWorker>();
 
 // HITL resume signals (Chapter 3): bounded channel used only as a wake-up trigger after the
@@ -56,13 +61,12 @@ builder.Services.AddAgenticWorkflow(modelId, endpoint);
 
 // Development override: when USE_FAKE_CHAT=true the app registers a deterministic fake IChatClient
 // and in-memory HITL/ledger stores, so local runs and HTTP tests work without Ollama or SQL Server.
-if (builder.Configuration["USE_FAKE_CHAT"] == "true")
+if (useFakeChat)
 {
     var highValue = builder.Configuration["FAKE_HIGH_VALUE_TRANSFER"] != "false";
     builder.Services.RemoveAll<IChatClient>();
     builder.Services.AddSingleton<IChatClient>(
         highValue ? FakeChatClient.HighValueTransfer() : FakeChatClient.LowValueTransfer());
-    builder.Services.RemoveAll<IHitlSessionRepository>();
     builder.Services.AddSingleton<IHitlSessionRepository, InMemoryHitlSessionRepository>();
 
     var ledger = new InMemoryLedger();
@@ -75,8 +79,6 @@ if (builder.Configuration["USE_FAKE_CHAT"] == "true")
             decimal.Parse(account["Balance"] ?? "0", CultureInfo.InvariantCulture));
     }
 
-    builder.Services.RemoveAll<ILedgerReader>();
-    builder.Services.RemoveAll<ITransferExecutor>();
     builder.Services.AddSingleton(ledger);
     builder.Services.AddSingleton<ILedgerReader>(sp => sp.GetRequiredService<InMemoryLedger>());
     builder.Services.AddSingleton<ITransferExecutor>(sp => sp.GetRequiredService<InMemoryLedger>());

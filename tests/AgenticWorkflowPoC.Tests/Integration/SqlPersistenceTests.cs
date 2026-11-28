@@ -6,7 +6,7 @@ using AgenticWorkflowPoC.Infrastructure.Persistence;
 using AgenticWorkflowPoC.Plugins.Financial;
 using AgenticWorkflowPoC.Tests.Support;
 using Dapper;
-using Microsoft.Extensions.Configuration;
+using Microsoft.Data.SqlClient;
 using Xunit;
 
 namespace AgenticWorkflowPoC.Tests.Integration
@@ -36,7 +36,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
         {
             var tenant = NewTenant();
             await _sql.SeedAccountAsync(tenant, Account, "EUR", 1_000m);
-            var executor = new SqlTransferExecutor(_sql.Configuration);
+            var executor = new SqlTransferExecutor(_sql.Connections);
             var request = Request(tenant, Guid.NewGuid(), 250.55m);
 
             var first = await executor.ExecuteAsync(request);
@@ -53,7 +53,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
         {
             var tenant = NewTenant();
             await _sql.SeedAccountAsync(tenant, Account, "EUR", 1_000m);
-            var executor = new SqlTransferExecutor(_sql.Configuration);
+            var executor = new SqlTransferExecutor(_sql.Connections);
             var operationId = Guid.NewGuid();
             await executor.ExecuteAsync(Request(tenant, operationId, 100m));
 
@@ -67,7 +67,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
         {
             var tenant = NewTenant();
             await _sql.SeedAccountAsync(tenant, Account, "EUR", 1_000m);
-            var executor = new SqlTransferExecutor(_sql.Configuration);
+            var executor = new SqlTransferExecutor(_sql.Connections);
 
             var results = await Task.WhenAll(Enumerable.Range(0, 20)
                 .Select(_ => executor.ExecuteAsync(Request(tenant, Guid.NewGuid(), 100m))));
@@ -82,7 +82,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
         {
             var tenant = NewTenant();
             await _sql.SeedAccountAsync(tenant, Account, "EUR", 100_000m);
-            var executor = new SqlTransferExecutor(_sql.Configuration);
+            var executor = new SqlTransferExecutor(_sql.Connections);
 
             var results = await Task.WhenAll(Enumerable.Range(0, 10)
                 .Select(_ => executor.ExecuteAsync(Request(tenant, Guid.NewGuid(), 400m, dailyLimit: 1_000m))));
@@ -97,7 +97,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
         {
             var tenant = NewTenant();
             await _sql.SeedAccountAsync(tenant, Account, "EUR", 1_000m, frozen: true);
-            var executor = new SqlTransferExecutor(_sql.Configuration);
+            var executor = new SqlTransferExecutor(_sql.Connections);
 
             Assert.Equal(TransferExecutionStatus.AccountFrozen, await executor.ExecuteAsync(Request(tenant, Guid.NewGuid(), 10m)));
             Assert.Equal(TransferExecutionStatus.AccountNotFound, await executor.ExecuteAsync(Request(NewTenant(), Guid.NewGuid(), 10m)));
@@ -111,7 +111,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
             var otherTenant = NewTenant();
             await _sql.SeedAccountAsync(tenant, Account, "EUR", 1_000m);
             await _sql.SeedAccountAsync(otherTenant, Account, "EUR", 5_000m);
-            var executor = new SqlTransferExecutor(_sql.Configuration);
+            var executor = new SqlTransferExecutor(_sql.Connections);
             var executed = Guid.NewGuid();
             await executor.ExecuteAsync(Request(tenant, executed, 300m));
             await executor.ExecuteAsync(Request(otherTenant, Guid.NewGuid(), 700m));
@@ -122,12 +122,39 @@ namespace AgenticWorkflowPoC.Tests.Integration
                     new { tenant, Iban });
             }
 
-            var reader = new SqlLedgerReader(_sql.Configuration);
+            var reader = new SqlLedgerReader(_sql.Connections);
             var snapshot = await reader.GetSnapshotAsync(new LedgerQuery(tenant, Account, Iban, executed, Now));
             var otherSnapshot = await reader.GetSnapshotAsync(new LedgerQuery(otherTenant, Account, Iban, executed, Now));
 
             Assert.Equal(new LedgerSnapshot(true, "EUR", 700m, false, 300m, true, true), snapshot);
             Assert.Equal(new LedgerSnapshot(true, "EUR", 4_300m, false, 700m, false, false), otherSnapshot);
+        }
+
+        // ---- Connection factory ------------------------------------------------------------
+
+        [DockerFact]
+        public async Task ConnectionFactory_PinsTenantScopeReadOnly()
+        {
+            var tenant = NewTenant();
+            await using var connection = await _sql.Connections.OpenForTenantAsync(tenant);
+
+            Assert.Equal(tenant, await connection.ExecuteScalarAsync<string>("SELECT CAST(SESSION_CONTEXT(N'TenantId') AS nvarchar(100));"));
+            Assert.Equal("none", await connection.ExecuteScalarAsync<string>("SELECT CAST(SESSION_CONTEXT(N'SystemScope') AS nvarchar(32));"));
+
+            // Code running later on the same session can neither switch tenant nor grant itself a system scope.
+            await Assert.ThrowsAsync<SqlException>(() => connection.ExecuteAsync(
+                "EXEC sys.sp_set_session_context @key = N'TenantId', @value = N'intruder';"));
+            await Assert.ThrowsAsync<SqlException>(() => connection.ExecuteAsync(
+                "EXEC sys.sp_set_session_context @key = N'SystemScope', @value = N'hitl-claim';"));
+        }
+
+        [DockerFact]
+        public async Task ConnectionFactory_HitlClaimScopeHasNoTenant()
+        {
+            await using var connection = await _sql.Connections.OpenForHitlClaimAsync();
+
+            Assert.Equal(string.Empty, await connection.ExecuteScalarAsync<string>("SELECT CAST(SESSION_CONTEXT(N'TenantId') AS nvarchar(100));"));
+            Assert.Equal("hitl-claim", await connection.ExecuteScalarAsync<string>("SELECT CAST(SESSION_CONTEXT(N'SystemScope') AS nvarchar(32));"));
         }
 
         // ---- HITL sessions -----------------------------------------------------------------
@@ -136,7 +163,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
         public async Task HitlRepository_IsTenantScoped_AndResolvesOnlyOnce()
         {
             var tenant = NewTenant();
-            var repository = new SqlHitlSessionRepository(_sql.Configuration);
+            var repository = new SqlHitlSessionRepository(_sql.Connections);
             var sessionId = Guid.NewGuid();
             await repository.TryCreatePendingAsync(Session(sessionId, tenant));
 
@@ -158,7 +185,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
         public async Task HitlRepository_ConcurrentWorkersClaimEachSessionOnce_AndInvalidationIsRecorded()
         {
             var tenant = NewTenant();
-            var repository = new SqlHitlSessionRepository(_sql.Configuration);
+            var repository = new SqlHitlSessionRepository(_sql.Connections);
             var sessionId = Guid.NewGuid();
             await repository.TryCreatePendingAsync(Session(sessionId, tenant));
             await repository.TryResolveAsync(tenant, sessionId, HitlSessionStatus.Approved, "op", Now);
@@ -180,7 +207,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
         {
             var tenantA = NewTenant();
             var tenantB = NewTenant();
-            var repository = new SqlHitlSessionRepository(_sql.Configuration);
+            var repository = new SqlHitlSessionRepository(_sql.Connections);
             var sharedId = Guid.NewGuid();
 
             Assert.True(await repository.TryCreatePendingAsync(Session(sharedId, tenantA)));
@@ -216,9 +243,7 @@ namespace AgenticWorkflowPoC.Tests.Integration
             Assert.Equal(["TenantId", "SessionId"], keyColumns);
             Assert.Equal(0, staffTableExists);
 
-            var repository = new SqlHitlSessionRepository(new Microsoft.Extensions.Configuration.ConfigurationBuilder()
-                .AddInMemoryCollection(new System.Collections.Generic.Dictionary<string, string?> { ["ConnectionStrings:AgenticDatabase"] = connectionString })
-                .Build());
+            var repository = new SqlHitlSessionRepository(new SqlConnectionFactory(connectionString));
             var sessionId = Guid.NewGuid();
             Assert.True(await repository.TryCreatePendingAsync(Session(sessionId, "tenant-a")));
             Assert.True(await repository.TryResolveAsync("tenant-a", sessionId, HitlSessionStatus.Approved, "op", Now));

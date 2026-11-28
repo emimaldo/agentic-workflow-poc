@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Dapper;
 using Microsoft.Data.SqlClient;
-using Microsoft.Extensions.Configuration;
+using AgenticWorkflowPoC.Infrastructure.Persistence;
 using Testcontainers.MsSql;
 using Xunit;
 
@@ -59,7 +59,8 @@ namespace AgenticWorkflowPoC.Tests.Support
 
         public string ConnectionString { get; private set; } = string.Empty;
 
-        public IConfiguration Configuration { get; private set; } = new ConfigurationBuilder().Build();
+        /// <summary>The same connection factory the API uses: tenant scope pinned in SESSION_CONTEXT.</summary>
+        public IDbConnectionFactory Connections { get; private set; } = null!;
 
         public async Task InitializeAsync()
         {
@@ -85,9 +86,7 @@ namespace AgenticWorkflowPoC.Tests.Support
                 InitialCatalog = "AgenticPoC"
             }.ConnectionString;
 
-            Configuration = new ConfigurationBuilder()
-                .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:AgenticDatabase"] = ConnectionString })
-                .Build();
+            Connections = new SqlConnectionFactory(ConnectionString);
         }
 
         public async Task DisposeAsync()
