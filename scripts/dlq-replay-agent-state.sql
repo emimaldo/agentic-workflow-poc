@@ -5,6 +5,10 @@
 USE AgenticPoC;
 GO
 
+-- sqlcmd starts sessions with QUOTED_IDENTIFIER OFF; writing to a table with a filtered index needs it ON.
+SET QUOTED_IDENTIFIER ON;
+GO
+
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
 

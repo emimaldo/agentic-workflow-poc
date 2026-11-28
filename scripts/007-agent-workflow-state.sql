@@ -4,6 +4,10 @@
 USE AgenticPoC;
 GO
 
+-- sqlcmd starts sessions with QUOTED_IDENTIFIER OFF; filtered indexes and RLS objects need it ON.
+SET QUOTED_IDENTIFIER ON;
+GO
+
 IF OBJECT_ID(N'dbo.AgentWorkflowStates', N'U') IS NULL
 CREATE TABLE dbo.AgentWorkflowStates (
     TenantId NVARCHAR(100) NOT NULL,

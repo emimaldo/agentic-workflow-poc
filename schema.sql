@@ -4,6 +4,10 @@ GO
 USE AgenticPoC;
 GO
 
+-- sqlcmd starts sessions with QUOTED_IDENTIFIER OFF; filtered indexes and RLS objects need it ON.
+SET QUOTED_IDENTIFIER ON;
+GO
+
 CREATE TABLE dbo.HitlSessions (
     SessionId UNIQUEIDENTIFIER NOT NULL,
     TenantId NVARCHAR(100) NOT NULL,

@@ -160,6 +160,10 @@ namespace AgenticWorkflowPoC.Tests.Support
                 sql = sql.Replace("USE AgenticPoC;", $"USE [{targetDatabase}];", StringComparison.Ordinal);
             }
 
+            // Run the scripts the way an operator does with sqlcmd, whose sessions start with QUOTED_IDENTIFIER OFF
+            // (SqlClient defaults to ON, which hid a filtered-index failure in migration 007).
+            await connection.ExecuteAsync("SET QUOTED_IDENTIFIER OFF;");
+
             foreach (var batch in GoSeparator().Split(sql).Where(b => !string.IsNullOrWhiteSpace(b)))
             {
                 await connection.ExecuteAsync(batch);
