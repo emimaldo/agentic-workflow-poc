@@ -20,6 +20,9 @@ var builder = WebApplication.CreateBuilder( args );
 builder.Services.AddControllers().AddNewtonsoftJson();
 builder.Services.AddEndpointsApiExplorer();
 
+// Semantic observability (Chapter 5): OTLP export, only when OpenTelemetry:Endpoint is configured.
+builder.Services.AddObservability(builder.Configuration);
+
 // Development override (see the end of this file): fake model and in-memory stores, no SQL Server.
 var useFakeChat = builder.Configuration["USE_FAKE_CHAT"] == "true";
 

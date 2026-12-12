@@ -1,0 +1,63 @@
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
+
+namespace AgenticWorkflowPoC.Api.Services
+{
+    /// <summary>
+    /// Semantic observability (Chapter 5): one <see cref="ActivitySource"/> and one <see cref="Meter"/> for the
+    /// whole router, plus the attribute names in a single place. Spans and metrics carry identifiers
+    /// (tenant, session, model) and outcomes, never the prompt, the model output, an IBAN or an amount.
+    /// </summary>
+    public static class WorkflowTelemetry
+    {
+        public const string SourceName = "AgenticWorkflowPoC.SemanticRouter";
+        public const string MeterName = "AgenticWorkflowPoC.Metrics";
+
+        /// <summary>Used when a model call reaches the middleware without a tenant. It should never appear.</summary>
+        public const string OrphanTenant = "SYSTEM_ORPHAN";
+
+        public static readonly ActivitySource Source = new(SourceName);
+        public static readonly Meter Meter = new(MeterName);
+
+        /// <summary>Tokens per tenant (the book's billing and auditing counter), split by input and output.</summary>
+        public static readonly Counter<long> TokenUsage = Meter.CreateCounter<long>(
+            "ai.semantic.token.usage",
+            unit: "{token}",
+            description: "Tokens consumed per tenant, by token type and model.");
+
+        public static readonly Histogram<double> OperationDuration = Meter.CreateHistogram<double>(
+            "gen_ai.client.operation.duration",
+            unit: "s",
+            description: "Duration of model calls, per tenant and model.");
+
+        public static readonly Counter<long> WorkflowOutcomes = Meter.CreateCounter<long>(
+            "workflow.outcomes",
+            unit: "{request}",
+            description: "Closed routing outcomes per tenant: completed (200), suspended (202), rejected (422).");
+
+        public static class Tags
+        {
+            public const string TenantId = "tenant.id";
+            public const string SessionId = "session.id";
+            public const string WorkflowIntent = "workflow.intent";
+            public const string WorkflowOutcome = "workflow.outcome";
+            public const string RejectionCode = "workflow.rejection_code";
+            public const string PromptVersion = "prompt.version";
+            public const string OperationName = "gen_ai.operation.name";
+            public const string ProviderName = "gen_ai.provider.name";
+            public const string RequestModel = "gen_ai.request.model";
+            public const string ResponseModel = "gen_ai.response.model";
+            public const string InputTokens = "gen_ai.usage.input_tokens";
+            public const string OutputTokens = "gen_ai.usage.output_tokens";
+            public const string TokenType = "gen_ai.token.type";
+            public const string ErrorType = "error.type";
+        }
+
+        public static class Outcomes
+        {
+            public const string Completed = "completed";
+            public const string Suspended = "suspended";
+            public const string Rejected = "rejected";
+        }
+    }
+}
