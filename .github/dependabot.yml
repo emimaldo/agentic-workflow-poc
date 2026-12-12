@@ -17,6 +17,20 @@ updates:
       # Agent Framework majors are a manuscript decision, not a routine bump.
       - dependency-name: "Microsoft.Agents.AI*"
         update-types: ["version-update:semver-major"]
+      # Version ranges as well: a group update (e.g. microsoft-ai) can still propose a version that the
+      # update-types rules above would ignore. 11.x is the .NET 11 wave.
+      - dependency-name: "Microsoft.AspNetCore.*"
+        versions: [">= 11.0.0"]
+      - dependency-name: "Microsoft.Extensions.*"
+        versions: [">= 11.0.0"]
+      - dependency-name: "Microsoft.Bcl.*"
+        versions: [">= 11.0.0"]
+      - dependency-name: "System.*"
+        versions: [">= 11.0.0"]
+      # Microsoft.Agents.AI 1.29.0 requires Microsoft.Extensions.AI >= 11.0.1 (.NET 11 wave): the Agent
+      # Framework stays on 1.28.x while the book targets .NET 10. Revisit if a later version supports MEAI 10.x.
+      - dependency-name: "Microsoft.Agents.AI*"
+        versions: [">= 1.29.0"]
     groups:
       # Microsoft Agent Framework pins a minimum Microsoft.Extensions.AI version (NU1605 on mismatch),
       # so both families must move together.
