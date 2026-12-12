@@ -227,6 +227,11 @@ Testing
 dotnet test tests/AgenticWorkflowPoC.Tests --filter FullyQualifiedName~BoundedReevaluation
 ```
 
+Manuscript errata
+-----------------
+Discrepancies between the book and this repository are tracked per chapter in `docs/ERRATA.md`. The code here is the
+reference.
+
 Contributing
 ------------
 See `CONTRIBUTING.md` for PR and code-style guidance.
