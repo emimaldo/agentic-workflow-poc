@@ -42,6 +42,7 @@ namespace AgenticWorkflowPoC.Api.Services
             public const string WorkflowIntent = "workflow.intent";
             public const string WorkflowOutcome = "workflow.outcome";
             public const string RejectionCode = "workflow.rejection_code";
+            public const string ResumeOutcome = "workflow.resume_outcome";
             public const string PromptVersion = "prompt.version";
             public const string OperationName = "gen_ai.operation.name";
             public const string ProviderName = "gen_ai.provider.name";

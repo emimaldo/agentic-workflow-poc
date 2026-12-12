@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -51,6 +52,10 @@ namespace AgenticWorkflowPoC.Api.Services
             _logger = logger;
         }
 
+        public const string InvokeSpanName = "workflow transfer";
+        public const string ResumeSpanName = "workflow resume";
+        public const string TransferIntent = "transfer";
+
         public async Task<RoutingOutcome> InvokeAsync(Guid sessionId, string prompt, CancellationToken cancellationToken = default)
         {
             if (sessionId == Guid.Empty)
@@ -60,8 +65,29 @@ namespace AgenticWorkflowPoC.Api.Services
 
             ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
 
-            // 0. A session id identifies one operation per tenant: reject reuse before spending any tokens.
+            // Business span (Chapter 5): who, which session and which closed outcome. Never the prompt.
             var tenantId = _tenantAccessor.GetCurrentTenantId();
+            using var activity = StartWorkflowSpan(InvokeSpanName, tenantId, sessionId);
+            try
+            {
+                var outcome = await InvokeCoreAsync(tenantId, sessionId, prompt, cancellationToken);
+                RecordOutcome(activity, tenantId, outcome);
+                return outcome;
+            }
+            catch (Exception exception)
+            {
+                MarkFailed(activity, exception);
+                throw;
+            }
+        }
+
+        private async Task<RoutingOutcome> InvokeCoreAsync(
+            string tenantId,
+            Guid sessionId,
+            string prompt,
+            CancellationToken cancellationToken)
+        {
+            // 0. A session id identifies one operation per tenant: reject reuse before spending any tokens.
             if (await _hitlSessionRepository.GetAsync(tenantId, sessionId, cancellationToken) is not null)
             {
                 return SessionIdAlreadyUsed(sessionId);
@@ -138,12 +164,69 @@ namespace AgenticWorkflowPoC.Api.Services
                 new AgentStatePayload(tenantId, sessionId, stage, outcomeCode, contextJson, _timeProvider.GetUtcNow()),
                 cancellationToken);
 
+        private static Activity? StartWorkflowSpan(string name, string tenantId, Guid sessionId)
+        {
+            var activity = WorkflowTelemetry.Source.StartActivity(name);
+            activity?.SetTag(WorkflowTelemetry.Tags.TenantId, tenantId);
+            activity?.SetTag(WorkflowTelemetry.Tags.SessionId, sessionId.ToString());
+            activity?.SetTag(WorkflowTelemetry.Tags.WorkflowIntent, TransferIntent);
+            return activity;
+        }
+
+        private static void RecordOutcome(Activity? activity, string tenantId, RoutingOutcome outcome)
+        {
+            var (name, rejectionCode) = outcome switch
+            {
+                RoutingOutcome.Completed => (WorkflowTelemetry.Outcomes.Completed, null),
+                RoutingOutcome.Suspended => (WorkflowTelemetry.Outcomes.Suspended, null),
+                RoutingOutcome.Rejected rejected => (WorkflowTelemetry.Outcomes.Rejected, rejected.Errors.FirstOrDefault()?.Code),
+                _ => throw new UnreachableException()
+            };
+
+            activity?.SetTag(WorkflowTelemetry.Tags.WorkflowOutcome, name);
+            if (rejectionCode is not null)
+            {
+                activity?.SetTag(WorkflowTelemetry.Tags.RejectionCode, rejectionCode);
+            }
+
+            WorkflowTelemetry.WorkflowOutcomes.Add(
+                1,
+                new KeyValuePair<string, object?>(WorkflowTelemetry.Tags.TenantId, tenantId),
+                new KeyValuePair<string, object?>(WorkflowTelemetry.Tags.WorkflowOutcome, name));
+        }
+
+        private static void MarkFailed(Activity? activity, Exception exception)
+        {
+            activity?.SetTag(WorkflowTelemetry.Tags.ErrorType, exception.GetType().FullName);
+            activity?.SetStatus(ActivityStatusCode.Error);
+        }
+
         private static RoutingOutcome.Rejected SessionIdAlreadyUsed(Guid sessionId) =>
             new(sessionId, [new RoutingError("SessionIdAlreadyUsed", "This session id was already used; start a new session for a new transfer.")]);
 
         public async Task<ResumeOutcome> ResumeAsync(Guid sessionId, bool isApproved, CancellationToken cancellationToken = default)
         {
             var tenantId = _tenantAccessor.GetCurrentTenantId();
+            using var activity = StartWorkflowSpan(ResumeSpanName, tenantId, sessionId);
+            try
+            {
+                var outcome = await ResumeCoreAsync(tenantId, sessionId, isApproved, cancellationToken);
+                activity?.SetTag(WorkflowTelemetry.Tags.ResumeOutcome, outcome.GetType().Name);
+                return outcome;
+            }
+            catch (Exception exception)
+            {
+                MarkFailed(activity, exception);
+                throw;
+            }
+        }
+
+        private async Task<ResumeOutcome> ResumeCoreAsync(
+            string tenantId,
+            Guid sessionId,
+            bool isApproved,
+            CancellationToken cancellationToken)
+        {
 
             var pendingSession = await _hitlSessionRepository.GetAsync(tenantId, sessionId, cancellationToken);
             if (pendingSession is null)
