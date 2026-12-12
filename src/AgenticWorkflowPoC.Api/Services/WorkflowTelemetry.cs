@@ -35,6 +35,14 @@ namespace AgenticWorkflowPoC.Api.Services
             unit: "{request}",
             description: "Closed routing outcomes per tenant: completed (200), suspended (202), rejected (422).");
 
+        /// <summary>Parses a W3C traceparent persisted in SQL (Chapter 5); false for null or malformed values.</summary>
+        public static bool TryParseTraceParent(string? traceParent, out ActivityContext context)
+        {
+            context = default;
+            return !string.IsNullOrWhiteSpace(traceParent)
+                && ActivityContext.TryParse(traceParent, traceState: null, isRemote: true, out context);
+        }
+
         public static class Tags
         {
             public const string TenantId = "tenant.id";
@@ -43,6 +51,7 @@ namespace AgenticWorkflowPoC.Api.Services
             public const string WorkflowOutcome = "workflow.outcome";
             public const string RejectionCode = "workflow.rejection_code";
             public const string ResumeOutcome = "workflow.resume_outcome";
+            public const string ExecutionOutcome = "workflow.execution_outcome";
             public const string PromptVersion = "prompt.version";
             public const string OperationName = "gen_ai.operation.name";
             public const string ProviderName = "gen_ai.provider.name";

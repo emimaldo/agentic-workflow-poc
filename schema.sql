@@ -20,6 +20,9 @@ CREATE TABLE dbo.HitlSessions (
     ResolvedBy NVARCHAR(200) NULL,
     ResolvedAt DATETIMEOFFSET NULL,
     InvalidationReason NVARCHAR(200) NULL,
+    -- W3C traceparent of the suspending and of the resume request (Chapter 5, see scripts/009).
+    SuspendTraceParent VARCHAR(55) NULL,
+    ResumeTraceParent VARCHAR(55) NULL,
     -- Per-tenant key: session ids chosen by one tenant can never collide with another tenant's.
     CONSTRAINT PK_HitlSessions PRIMARY KEY (TenantId, SessionId)
 );

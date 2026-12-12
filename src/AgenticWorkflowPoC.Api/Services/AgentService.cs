@@ -131,7 +131,9 @@ namespace AgenticWorkflowPoC.Api.Services
                             _hitlState.Reason,
                             serializedContext,
                             HitlSessionStatus.PendingReview,
-                            _timeProvider.GetUtcNow()),
+                            _timeProvider.GetUtcNow(),
+                            // Chapter 5: the worker's execution continues this trace hours later.
+                            SuspendTraceParent: Activity.Current?.Id),
                         cancellationToken);
                     if (!created)
                     {
@@ -195,6 +197,14 @@ namespace AgenticWorkflowPoC.Api.Services
                 new KeyValuePair<string, object?>(WorkflowTelemetry.Tags.WorkflowOutcome, name));
         }
 
+        private static void LinkTo(Activity? activity, string? traceParent)
+        {
+            if (activity is not null && WorkflowTelemetry.TryParseTraceParent(traceParent, out var context))
+            {
+                activity.AddLink(new ActivityLink(context));
+            }
+        }
+
         private static void MarkFailed(Activity? activity, Exception exception)
         {
             activity?.SetTag(WorkflowTelemetry.Tags.ErrorType, exception.GetType().FullName);
@@ -234,6 +244,9 @@ namespace AgenticWorkflowPoC.Api.Services
                 return new ResumeOutcome.NotFound(sessionId);
             }
 
+            // Chapter 5: the operator's request has its own trace, linked to the one that suspended the session.
+            LinkTo(Activity.Current, pendingSession.SuspendTraceParent);
+
             if (pendingSession.Status != HitlSessionStatus.PendingReview)
             {
                 return new ResumeOutcome.AlreadyResolved(sessionId, pendingSession.Status);
@@ -248,6 +261,7 @@ namespace AgenticWorkflowPoC.Api.Services
                 resolvedStatus,
                 _tenantAccessor.GetCurrentSubjectId(),
                 _timeProvider.GetUtcNow(),
+                Activity.Current?.Id,
                 cancellationToken);
 
             if (!transitioned)

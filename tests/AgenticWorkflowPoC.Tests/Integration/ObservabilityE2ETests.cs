@@ -70,6 +70,69 @@ namespace AgenticWorkflowPoC.Tests.Integration
                 m => Equals(m.Tag(WorkflowTelemetry.Tags.WorkflowOutcome), outcome));
         }
 
+        [Fact]
+        public async Task HitlSession_ExecutionContinuesTheSuspensionTrace_AndLinksTheResume_WithoutPii()
+        {
+            using var telemetry = new TelemetryCapture();
+            var scenario = new TransferScenario(FakeChatClient.HighValueTransfer());
+            var factory = ApiFactory.Create(_factory, scenario);
+            var sessionId = Guid.NewGuid();
+            var session = sessionId.ToString();
+
+            var invoke = await ApiFactory.CreateClient(factory, ApiFactory.UserKeyA)
+                .PostAsJsonAsync("/api/agent/invoke", new { SessionId = sessionId, Prompt = FakeChatClient.HighValueIntent });
+            Assert.Equal(HttpStatusCode.Accepted, invoke.StatusCode);
+            var resume = await ApiFactory.CreateClient(factory, ApiFactory.AdminKeyA)
+                .PostAsJsonAsync($"/api/v1/tenants/{TransferScenario.TenantA}/sessions/{sessionId}/resume", new { IsApproved = true });
+            Assert.Equal(HttpStatusCode.Accepted, resume.StatusCode);
+
+            var execute = await WaitForSpanAsync(telemetry, session, HitlWorkProcessor.ExecutionSpanName);
+            var suspended = Assert.Single(telemetry.SpansFor(WorkflowTelemetry.Tags.SessionId, session), s => s.OperationName == AgentService.InvokeSpanName);
+            var resumed = Assert.Single(telemetry.SpansFor(WorkflowTelemetry.Tags.SessionId, session), s => s.OperationName == AgentService.ResumeSpanName);
+
+            // The execution is a child of the suspension's business span: one TraceId from instruction to transfer.
+            Assert.Equal(suspended.TraceId, execute.TraceId);
+            Assert.Equal(suspended.SpanId, execute.ParentSpanId);
+            Assert.Equal("Completed", execute.GetTagItem(WorkflowTelemetry.Tags.ExecutionOutcome));
+
+            // The resume is another request with its own trace, linked both ways.
+            Assert.NotEqual(suspended.TraceId, resumed.TraceId);
+            Assert.Contains(resumed.Links, l => l.Context.TraceId == suspended.TraceId && l.Context.SpanId == suspended.SpanId);
+            Assert.Contains(execute.Links, l => l.Context.TraceId == resumed.TraceId && l.Context.SpanId == resumed.SpanId);
+
+            var stored = await scenario.Repository.GetAsync(TransferScenario.TenantA, sessionId);
+            Assert.Equal(suspended.Id, stored?.SuspendTraceParent);
+            Assert.Equal(resumed.Id, stored?.ResumeTraceParent);
+
+            // No PII in any span of either trace: not the prompt, the IBAN, the amount or the source account.
+            var traces = new[] { suspended.TraceId, resumed.TraceId };
+            var values = telemetry.Spans
+                .Where(s => traces.Contains(s.TraceId))
+                .SelectMany(s => s.TagObjects.Select(t => t.Value?.ToString() ?? string.Empty).Append(s.StatusDescription ?? string.Empty))
+                .ToArray();
+            Assert.NotEmpty(values);
+            foreach (var forbidden in new[] { FakeChatClient.HighValueIntent, "DE89", "12500", "12,500", TransferScenario.OperatingAccount })
+            {
+                Assert.DoesNotContain(values, v => v.Contains(forbidden, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        private static async Task<System.Diagnostics.Activity> WaitForSpanAsync(TelemetryCapture telemetry, string session, string name)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (true)
+            {
+                var span = telemetry.SpansFor(WorkflowTelemetry.Tags.SessionId, session).FirstOrDefault(s => s.OperationName == name);
+                if (span is not null)
+                {
+                    return span;
+                }
+
+                Assert.True(DateTime.UtcNow < deadline, $"No '{name}' span for session {session}.");
+                await Task.Delay(20);
+            }
+        }
+
         private Task<System.Net.Http.HttpResponseMessage> InvokeAsync(TransferScenario scenario, Guid sessionId, string prompt) =>
             ApiFactory.CreateClient(ApiFactory.Create(_factory, scenario), ApiFactory.UserKeyA)
                 .PostAsJsonAsync("/api/agent/invoke", new { SessionId = sessionId, Prompt = prompt });

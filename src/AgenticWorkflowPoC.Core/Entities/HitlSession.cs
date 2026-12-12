@@ -33,5 +33,7 @@ namespace AgenticWorkflowPoC.Core.Entities
         DateTimeOffset? ProcessingStartedAt = null,
         string? ResolvedBy = null,
         DateTimeOffset? ResolvedAt = null,
-        string? InvalidationReason = null);
+        string? InvalidationReason = null,
+        string? SuspendTraceParent = null,
+        string? ResumeTraceParent = null);
 }

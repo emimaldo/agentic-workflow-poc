@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using AgenticWorkflowPoC.Core.Entities;
 using AgenticWorkflowPoC.Core.Interfaces;
@@ -38,6 +39,44 @@ namespace AgenticWorkflowPoC.Api.Services
                 return false;
             }
 
+            using var activity = StartExecutionSpan(session);
+            try
+            {
+                await ExecuteClaimedAsync(session, cancellationToken);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                activity?.SetTag(WorkflowTelemetry.Tags.ErrorType, exception.GetType().FullName);
+                activity?.SetStatus(ActivityStatusCode.Error);
+                throw;
+            }
+
+            return true;
+        }
+
+        public const string ExecutionSpanName = "workflow execute";
+
+        /// <summary>
+        /// Chapter 5: the execution continues the trace of the request that suspended the session (same TraceId,
+        /// child of its business span) and links the operator's resume request, which has a trace of its own.
+        /// The context comes from SQL, so it also works for a session recovered by the sweep.
+        /// </summary>
+        private static Activity? StartExecutionSpan(HitlSession session)
+        {
+            WorkflowTelemetry.TryParseTraceParent(session.SuspendTraceParent, out var parent);
+            ActivityLink[]? links = WorkflowTelemetry.TryParseTraceParent(session.ResumeTraceParent, out var resume)
+                ? [new ActivityLink(resume)]
+                : null;
+
+            var activity = WorkflowTelemetry.Source.StartActivity(ExecutionSpanName, ActivityKind.Internal, parent, links: links);
+            activity?.SetTag(WorkflowTelemetry.Tags.TenantId, session.TenantId);
+            activity?.SetTag(WorkflowTelemetry.Tags.SessionId, session.SessionId.ToString());
+            activity?.SetTag(WorkflowTelemetry.Tags.WorkflowIntent, AgentService.TransferIntent);
+            return activity;
+        }
+
+        private async Task ExecuteClaimedAsync(HitlSession session, CancellationToken cancellationToken)
+        {
             // A reclaimed lease publishes Processing again; the later OccurredAt wins within the generation.
             await PublishAsync(session, WorkflowStage.Processing, null, cancellationToken);
 
@@ -50,14 +89,14 @@ namespace AgenticWorkflowPoC.Api.Services
             {
                 _logger.LogError(exception, "HITL session {SessionId} has an invalid stored context.", session.SessionId);
                 await TransitionAsync(session, HitlSessionStatus.Failed, cancellationToken);
-                return true;
+                return;
             }
 
             if (command is null)
             {
                 _logger.LogError("HITL session {SessionId} has an empty stored context.", session.SessionId);
                 await TransitionAsync(session, HitlSessionStatus.Failed, cancellationToken);
-                return true;
+                return;
             }
 
             // Defense in depth: the stored context must belong to the tenant that owns the session row.
@@ -67,13 +106,13 @@ namespace AgenticWorkflowPoC.Api.Services
                     "HITL session {SessionId} context does not match its tenant; refusing to execute.",
                     session.SessionId);
                 await TransitionAsync(session, HitlSessionStatus.Failed, cancellationToken);
-                return true;
+                return;
             }
 
             if (session.ExecutionAttempts > MaxAttempts)
             {
                 await FinalizeExhaustedAsync(session, command, cancellationToken);
-                return true;
+                return;
             }
 
             try
@@ -84,7 +123,7 @@ namespace AgenticWorkflowPoC.Api.Services
                 if (outcome.Kind == TransferOutcomeKind.Completed)
                 {
                     await TransitionAsync(session, HitlSessionStatus.Completed, cancellationToken);
-                    return true;
+                    return;
                 }
 
                 // Bounded Re-evaluation failed: the domain changed since approval. Terminal, nothing executed.
@@ -95,6 +134,8 @@ namespace AgenticWorkflowPoC.Api.Services
                         reason.Length <= 200 ? reason : reason[..200],
                         cancellationToken))
                 {
+                    Activity.Current?.SetTag(WorkflowTelemetry.Tags.ExecutionOutcome, nameof(HitlSessionStatus.Invalidated));
+                    Activity.Current?.SetTag(WorkflowTelemetry.Tags.RejectionCode, outcome.RejectionCode?.ToString());
                     await PublishAsync(session, WorkflowStage.Invalidated, outcome.RejectionCode?.ToString(), cancellationToken);
                 }
                 else
@@ -102,7 +143,7 @@ namespace AgenticWorkflowPoC.Api.Services
                     _logger.LogWarning("HITL session {SessionId} could not be invalidated.", session.SessionId);
                 }
 
-                return true;
+                return;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -110,6 +151,9 @@ namespace AgenticWorkflowPoC.Api.Services
             }
             catch (Exception exception)
             {
+                // Retried after the lease expires: the span shows the failed attempt, the type only.
+                Activity.Current?.SetTag(WorkflowTelemetry.Tags.ErrorType, exception.GetType().FullName);
+                Activity.Current?.SetStatus(ActivityStatusCode.Error);
                 _logger.LogError(
                     exception,
                     "Attempt {Attempt}/{MaxAttempts} failed for approved HITL session {SessionId}.",
@@ -122,7 +166,7 @@ namespace AgenticWorkflowPoC.Api.Services
                 // blip) cannot burn every attempt in a tight loop. Execution is idempotent by operation id,
                 // so a retry after an effect that did commit completes without a second debit.
                 // After the last attempt, the next reclaim settles the final status against the ledger.
-                return true;
+                return;
             }
         }
 
@@ -181,6 +225,7 @@ namespace AgenticWorkflowPoC.Api.Services
                 return;
             }
 
+            Activity.Current?.SetTag(WorkflowTelemetry.Tags.ExecutionOutcome, nextStatus.ToString());
             var stage = nextStatus switch
             {
                 HitlSessionStatus.Completed => WorkflowStage.Completed,
