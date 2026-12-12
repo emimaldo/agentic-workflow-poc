@@ -6,6 +6,7 @@ using AgenticWorkflowPoC.Api.Development;
 using AgenticWorkflowPoC.Api.Services;
 using AgenticWorkflowPoC.Core.Entities;
 using AgenticWorkflowPoC.Core.Interfaces;
+using AgenticWorkflowPoC.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -44,6 +45,24 @@ namespace AgenticWorkflowPoC.Tests.Services
             Assert.Equal(WorkflowStage.Processing, stored?.Stage);
             Assert.Equal(Context, stored?.ContextJson);
             Assert.Equal(WorkflowStage.Completed, (await store.GetAsync(Tenant, second))?.Stage);
+        }
+
+        [Fact]
+        public async Task Metrics_CountUpsertResultsAndDeadLetters_PerTenant()
+        {
+            using var telemetry = new TelemetryCapture();
+            var tenant = $"t-{Guid.NewGuid():N}";
+            var store = new ScriptedStore { UpsertFailure = call => call == 2 ? new InvalidOperationException("poison") : null };
+            var (worker, channel) = CreateWorker(store);
+            await channel.Writer.WriteAsync(Payload(Guid.NewGuid(), WorkflowStage.Completed, T0) with { TenantId = tenant });
+            await channel.Writer.WriteAsync(Payload(Guid.NewGuid(), WorkflowStage.Completed, T0) with { TenantId = tenant });
+
+            await RunUntilDrainedAsync(worker, channel);
+
+            var upsert = Assert.Single(telemetry.Measurements("agent_state.upserts", tenant));
+            Assert.Equal("inserted", upsert.Tag(WorkflowTelemetry.Tags.UpsertResult));
+            var deadLetter = Assert.Single(telemetry.Measurements("agent_state.dead_letters", tenant));
+            Assert.Equal(nameof(InvalidOperationException), deadLetter.Tag(WorkflowTelemetry.Tags.ErrorType));
         }
 
         [Fact]
@@ -94,6 +113,7 @@ namespace AgenticWorkflowPoC.Tests.Services
         [Fact]
         public async Task SqlServerDown_RetainsTheBatch_BackpressuresProducers_AndPersistsEverythingOnRecovery()
         {
+            using var telemetry = new TelemetryCapture();
             var sqlDown = true;
             var store = new ScriptedStore
             {
@@ -113,6 +133,8 @@ namespace AgenticWorkflowPoC.Tests.Services
 
             Assert.False(blocked.IsCompleted); // backpressure reaches the producer
             Assert.Empty(store.DeadLetters);   // the DLQ is down too: nothing written, nothing discarded
+            Assert.Contains(telemetry.Measurements("agent_state.holds", Tenant),
+                m => Equals(m.Tag(WorkflowTelemetry.Tags.HoldReason), "dlq_unavailable"));
 
             Volatile.Write(ref sqlDown, false);
             await blocked.WaitAsync(TimeSpan.FromSeconds(10));

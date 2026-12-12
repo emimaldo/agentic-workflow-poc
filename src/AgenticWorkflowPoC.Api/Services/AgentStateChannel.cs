@@ -69,6 +69,7 @@ namespace AgenticWorkflowPoC.Api.Services
             {
                 // Waits (asynchronously) while the channel is full: backpressure, never a silent drop.
                 await _writer.WriteAsync(payload, cancellationToken);
+                WorkflowTelemetry.StateChannelDepth.Add(1);
             }
             catch (ChannelClosedException)
             {

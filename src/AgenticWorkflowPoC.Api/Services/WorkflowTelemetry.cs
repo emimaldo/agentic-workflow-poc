@@ -43,6 +43,29 @@ namespace AgenticWorkflowPoC.Api.Services
                 && ActivityContext.TryParse(traceParent, traceState: null, isRemote: true, out context);
         }
 
+        // Chapter 4 pipeline, observed (Chapter 5).
+
+        /// <summary>Payloads waiting in the state channel: +1 when published, -1 when the drain worker takes them.</summary>
+        public static readonly UpDownCounter<long> StateChannelDepth = Meter.CreateUpDownCounter<long>(
+            "agent_state.channel.depth",
+            unit: "{payload}",
+            description: "Workflow-state payloads waiting in the bounded channel.");
+
+        public static readonly Counter<long> StateUpserts = Meter.CreateCounter<long>(
+            "agent_state.upserts",
+            unit: "{payload}",
+            description: "Fenced upserts per tenant and result: inserted, updated or stale.");
+
+        public static readonly Counter<long> StateDeadLetters = Meter.CreateCounter<long>(
+            "agent_state.dead_letters",
+            unit: "{payload}",
+            description: "Payloads written to the dead letter queue, per tenant and error type.");
+
+        public static readonly Counter<long> StateHolds = Meter.CreateCounter<long>(
+            "agent_state.holds",
+            unit: "{hold}",
+            description: "Times the drain worker retained a payload because SQL Server was unavailable.");
+
         public static class Tags
         {
             public const string TenantId = "tenant.id";
@@ -52,6 +75,8 @@ namespace AgenticWorkflowPoC.Api.Services
             public const string RejectionCode = "workflow.rejection_code";
             public const string ResumeOutcome = "workflow.resume_outcome";
             public const string ExecutionOutcome = "workflow.execution_outcome";
+            public const string UpsertResult = "agent_state.upsert_result";
+            public const string HoldReason = "agent_state.hold_reason";
             public const string PromptVersion = "prompt.version";
             public const string OperationName = "gen_ai.operation.name";
             public const string ProviderName = "gen_ai.provider.name";
