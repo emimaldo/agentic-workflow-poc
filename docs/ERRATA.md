@@ -43,15 +43,17 @@ Each chapter's code is tagged (`ch02-03`, `ch04`, …), so a corrected sample ca
 
 ## Chapter 5
 
-Found while planning, verified against `Microsoft.Extensions.AI` 10.11. The implementation may add more.
+Found while planning and implementing, verified against `Microsoft.Extensions.AI` 10.11 and OpenTelemetry semantic conventions v1.45.0.
 
 | Section | Manuscript | Correct / repository |
 |---|---|---|
 | Middleware · Fix | `CompleteAsync(IList<ChatMessage>, ...)` returning `ChatCompletion`; `result.Message.Text` | `GetResponseAsync(IEnumerable<ChatMessage>, ...)` returning `ChatResponse`; `response.Text` |
 | Middleware · Fix | `options?.AdditionalProperties.TryGetValue("tenant.id", out var tenantObj)`, then `tenantObj?.ToString()` | Does not compile: `tenantObj` is unassigned when `options` is null (CS0165). It also throws `NullReferenceException` when `AdditionalProperties` is null. Use `options?.AdditionalProperties?.TryGetValue(...) == true` and fall back explicitly |
 | Middleware · Fix | `activity?.SetStatus(ActivityStatusCode.Error, ex.Message)` | Puts the exception message in the trace, which can carry data or internal names. Record `error.type` (the exception type) only |
-| Middleware · Add | `tenant.id` travels in `ChatOptions.AdditionalProperties` | Provider adapters may forward additional properties to the model. The middleware must remove `tenant.id` from a copy of the options before delegating |
+| Middleware · Add | `tenant.id` travels in `ChatOptions.AdditionalProperties` | Provider adapters may forward additional properties to the model (OllamaSharp maps only the Ollama options it knows; other adapters forward more). The middleware must remove `tenant.id` from a copy of the options before delegating |
+| Middleware · Add | The plugin calls `IChatClient` directly | When the model is called through a Microsoft Agent Framework `AIAgent`, pass the options with `ChatClientAgentRunOptions`: their `AdditionalProperties` reach the middleware (verified by a test) |
 | DI · Fix | `.Use<TenantTelemetryChatClient>()` | `ChatClientBuilder` has no generic `Use<T>()`. Use `.Use(inner => new TenantTelemetryChatClient(inner))` |
+| DI · Add | `services.AddChatClient(...).Use<TenantTelemetryChatClient>()` | A test or local profile that replaces `IChatClient` with a fake (`RemoveAll<IChatClient>()`) drops the middleware too, so the telemetry is never tested. Register the raw model client as a keyed service and build the pipeline on top of it: fakes replace the keyed client and keep the middleware |
 | DI · Fix | `new OpenAIClient(apiKey).AsChatClient("gpt-4o")` | `new OpenAIClient(apiKey).GetChatClient("gpt-4o").AsIChatClient()` (MEAI GA) |
 | DI · Fix | `.UseDistributedCache()` on the extraction client | Caches responses across tenants unless the cache key includes the tenant. Placed inside the telemetry middleware, a cached answer is also counted as tokens consumed: the tenant is billed for a call that never reached the model. Avoid on extraction |
 | Plugin · Fix | `$"Extract SWIFT transfer data ... Payload: {textPayload}"` | Mixes instructions and user text in one string, which invites prompt injection. Send the instructions as the system message and the text as the user message (Chapter 2) |
@@ -79,5 +81,10 @@ Claims that are not wrong APIs but deserve a nuance in the text.
 | 5 | The token counter is "designed for SaaS billing and auditing" | Metrics are good for showback and alerting, not for invoicing or audit: a crash before export loses the measurement, backends aggregate and expire data, and an audit needs one immutable record per call. Billing needs a durable ledger |
 | 5 | The DI pipeline guarantees "that no model invocation bypasses" the observability layer | It covers calls made through the registered `IChatClient`. A client created with `new` bypasses it; an architecture rule or test is what enforces it |
 | 5 | A missing tenant falls back to `SYSTEM_ORPHAN` | Right for telemetry (never fail a request over a tag), but for costs it is consumption billed to nobody. `SYSTEM_ORPHAN` should raise an alert, since it should never appear |
+| 5 | The trace is the evidence of which prompt produced which transfer | Production traces are sampled, and the sampling flag travels in the stored `traceparent`: if the suspending trace was not sampled, the execution that continues it is not recorded either. Financial and HITL flows need a sampling rule of their own (always keep transfers and suspensions), and the audit record remains the immutable state in SQL Server |
+| 5 | Observability lives in the `DelegatingChatClient` middleware | The middleware sees the model call only, not the closed outcome (200, 202, 422) or the session; in a grounding rejection the model answered correctly and C# overruled it. The router needs a business span of its own, and the HITL continuity stores that span's context |
+| 5 | The middleware emits standard attributes | The OpenTelemetry GenAI conventions are in Development status (v1.45.0): names have changed before (`gen_ai.system` became `gen_ai.provider.name`). Pin the convention version and keep attribute names in one place |
+| 5 | `tenant.id` as a metric dimension, for SaaS | Fine with tens or hundreds of tenants; with thousands it multiplies the time series. Aggregate metrics by plan or tier and keep the tenant on traces |
+| 5 | `gen_ai.operation.name = "invoke_workflow"` on the model call | The value exists in the GenAI conventions ("Invoke GenAI workflow"), but for a single model call they use `chat`; `invoke_workflow` describes the workflow-level span better. The repository keeps the manuscript's value on the model span |
 | 5 | The middleware "starts" the TraceId | In an ASP.NET Core API the trace starts with the HTTP server span; the middleware's span is a child |
 | 5 | The resumed execution continues the original TraceId | Valid in OpenTelemetry, with a cost: a trace that spans hours renders as two dots with a long gap, and backends that wait a fixed time for a trace's spans may drop or orphan the late one. Span links are the alternative. The repository follows the manuscript and links the resume request |

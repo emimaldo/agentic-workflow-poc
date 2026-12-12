@@ -12,7 +12,8 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
     {
         private const string SelectColumns = """
             SessionId, TenantId, Reason, SerializedContext, Status, SuspendedAt,
-            ExecutionAttempts, ProcessingStartedAt, ResolvedBy, ResolvedAt, InvalidationReason
+            ExecutionAttempts, ProcessingStartedAt, ResolvedBy, ResolvedAt, InvalidationReason,
+            SuspendTraceParent, ResumeTraceParent
             """;
 
         private readonly IDbConnectionFactory _connections;
@@ -41,9 +42,9 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
         {
             const string sql = """
                 INSERT INTO dbo.HitlSessions
-                    (SessionId, TenantId, Reason, SerializedContext, Status, SuspendedAt, ExecutionAttempts)
+                    (SessionId, TenantId, Reason, SerializedContext, Status, SuspendedAt, ExecutionAttempts, SuspendTraceParent)
                 VALUES
-                    (@SessionId, @TenantId, @Reason, @SerializedContext, @Status, @SuspendedAt, 0);
+                    (@SessionId, @TenantId, @Reason, @SerializedContext, @Status, @SuspendedAt, 0, @SuspendTraceParent);
                 """;
 
             await using var connection = await _connections.OpenForTenantAsync(session.TenantId, cancellationToken);
@@ -58,7 +59,8 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                         session.Reason,
                         session.SerializedContext,
                         Status = session.Status.ToString(),
-                        session.SuspendedAt
+                        session.SuspendedAt,
+                        SuspendTraceParent = new DbString { Value = session.SuspendTraceParent, IsAnsi = true, Length = 55 }
                     },
                     cancellationToken: cancellationToken));
                 return true;
@@ -78,6 +80,7 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
             HitlSessionStatus resolution,
             string resolvedBy,
             DateTimeOffset resolvedAt,
+            string? resumeTraceParent = null,
             CancellationToken cancellationToken = default)
         {
             if (resolution is not (HitlSessionStatus.Approved or HitlSessionStatus.Rejected))
@@ -90,7 +93,8 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                 UPDATE dbo.HitlSessions
                 SET Status = @Resolution,
                     ResolvedBy = @ResolvedBy,
-                    ResolvedAt = @ResolvedAt
+                    ResolvedAt = @ResolvedAt,
+                    ResumeTraceParent = @ResumeTraceParent
                 WHERE TenantId = @TenantId AND SessionId = @SessionId AND Status = @PendingReview;
                 """;
 
@@ -104,6 +108,7 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                     Resolution = resolution.ToString(),
                     ResolvedBy = resolvedBy,
                     ResolvedAt = resolvedAt,
+                    ResumeTraceParent = new DbString { Value = resumeTraceParent, IsAnsi = true, Length = 55 },
                     PendingReview = HitlSessionStatus.PendingReview.ToString()
                 },
                 cancellationToken: cancellationToken));
@@ -198,7 +203,8 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                 OUTPUT INSERTED.SessionId, INSERTED.TenantId, INSERTED.Reason,
                        INSERTED.SerializedContext, INSERTED.Status, INSERTED.SuspendedAt,
                        INSERTED.ExecutionAttempts, INSERTED.ProcessingStartedAt,
-                       INSERTED.ResolvedBy, INSERTED.ResolvedAt, INSERTED.InvalidationReason;
+                       INSERTED.ResolvedBy, INSERTED.ResolvedAt, INSERTED.InvalidationReason,
+                       INSERTED.SuspendTraceParent, INSERTED.ResumeTraceParent;
                 """;
 
             await using var connection = await _connections.OpenForHitlClaimAsync(cancellationToken);
@@ -229,6 +235,8 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
             public string? ResolvedBy { get; init; }
             public DateTimeOffset? ResolvedAt { get; init; }
             public string? InvalidationReason { get; init; }
+            public string? SuspendTraceParent { get; init; }
+            public string? ResumeTraceParent { get; init; }
 
             public HitlSession ToEntity() => new(
                 SessionId,
@@ -241,7 +249,9 @@ namespace AgenticWorkflowPoC.Infrastructure.Persistence
                 ProcessingStartedAt,
                 ResolvedBy,
                 ResolvedAt,
-                InvalidationReason);
+                InvalidationReason,
+                SuspendTraceParent,
+                ResumeTraceParent);
         }
     }
 }

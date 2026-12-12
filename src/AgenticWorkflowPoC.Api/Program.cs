@@ -20,6 +20,9 @@ var builder = WebApplication.CreateBuilder( args );
 builder.Services.AddControllers().AddNewtonsoftJson();
 builder.Services.AddEndpointsApiExplorer();
 
+// Semantic observability (Chapter 5): OTLP export, only when OpenTelemetry:Endpoint is configured.
+builder.Services.AddObservability(builder.Configuration);
+
 // Development override (see the end of this file): fake model and in-memory stores, no SQL Server.
 var useFakeChat = builder.Configuration["USE_FAKE_CHAT"] == "true";
 
@@ -82,8 +85,9 @@ builder.Services.AddAgenticWorkflow(modelId, endpoint);
 if (useFakeChat)
 {
     var highValue = builder.Configuration["FAKE_HIGH_VALUE_TRANSFER"] != "false";
-    builder.Services.RemoveAll<IChatClient>();
-    builder.Services.AddSingleton<IChatClient>(
+    builder.Services.RemoveAllKeyed<IChatClient>(AgentFrameworkSetup.ModelClientKey);
+    builder.Services.AddKeyedSingleton<IChatClient>(
+        AgentFrameworkSetup.ModelClientKey,
         highValue ? FakeChatClient.HighValueTransfer() : FakeChatClient.LowValueTransfer());
     builder.Services.AddSingleton<IHitlSessionRepository, InMemoryHitlSessionRepository>();
     builder.Services.AddSingleton<IAgentStateStore, InMemoryAgentStateStore>();

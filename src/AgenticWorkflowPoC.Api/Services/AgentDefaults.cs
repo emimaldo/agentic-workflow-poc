@@ -3,6 +3,9 @@ namespace AgenticWorkflowPoC.Api.Services
     public static class AgentDefaults
     {
         // NOTE: temporarily hardcoded. Chapter 6 moves this to the versioned SQL prompt registry.
+        // The version is emitted as prompt.version on every model span (Chapter 5).
+        public const string ExtractionPromptVersion = "extraction-v1";
+
         public const string ExtractionPrompt =
             "You are a data extraction API for financial transfer instructions. " +
             "Extract exactly three fields and return them as JSON: " +

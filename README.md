@@ -1,6 +1,6 @@
 # AgenticWorkflowPoC
 
-Last updated: 2026-11-28
+Last updated: 2026-12-12
 
 Official companion Proof of Concept for the book **"Building Enterprise Agentic Workflows in .NET"**.
 
@@ -41,10 +41,17 @@ A tenant writes *"Transfer 12500.00 EUR to DE89 3704 0044 0532 0130 00"*.
 9. **Tenant isolation in SQL (Ch. 4)** — `IDbConnectionFactory` pins the tenant in `SESSION_CONTEXT` (read-only) and
    Row-Level Security filters and blocks every tenant table. The HITL work-queue claim is the only cross-tenant query,
    with a scope valid on `dbo.HitlSessions` alone.
+10. **Semantic observability (Ch. 5)** — `TenantTelemetryChatClient`, a `DelegatingChatClient` in the MEAI pipeline,
+    gives every model call a span with the OpenTelemetry GenAI attributes (model, tokens, `prompt.version`) and
+    `tenant.id`, and counts `ai.semantic.token.usage` per tenant. The tenant travels in
+    `ChatOptions.AdditionalProperties` and is removed before the call reaches the model. `AgentService` opens the
+    business span with the closed outcome. The suspension's W3C `traceparent` is stored with the HITL session, so the
+    worker's execution continues the same trace hours later and links the operator's resume request. No span carries
+    the prompt, the model output, an IBAN or an amount.
 
 Repository structure
 --------------------
-- `src/AgenticWorkflowPoC.Api` — controllers, router (`AgentService`), extraction validator, HITL worker, state channel and drain worker, DI.
+- `src/AgenticWorkflowPoC.Api` — controllers, router (`AgentService`), extraction validator, telemetry middleware, HITL worker, state channel and drain worker, DI.
 - `src/AgenticWorkflowPoC.Plugins` — `FinancialTransferPlugin`, `TransferPolicy`, `IHitlState`, ledger contracts.
 - `src/AgenticWorkflowPoC.Core` — entities (`TransferRequestPayload`, `EnrichedTransferCommand`, `HitlSession`, `AgentStatePayload`, `TenantPolicy`) and interfaces.
 - `src/AgenticWorkflowPoC.Infrastructure` — Dapper + T-SQL persistence (`IDbConnectionFactory`, `SqlLedger`, `SqlHitlSessionRepository`, `SqlAgentStateStore`).
@@ -119,7 +126,8 @@ SQL Server (durable mode)
   former staff demo table), `scripts/004-hitl-serialized-context.sql`, `scripts/005-hitl-tenant-scoped-key.sql`
   (HITL key becomes `(TenantId, SessionId)`), `scripts/006-retire-agent-sessions.sql`,
   `scripts/007-agent-workflow-state.sql` (state projection and dead letter queue) and `scripts/008-tenant-rls.sql`
-  (Row-Level Security), in order. All are idempotent.
+  (Row-Level Security) and `scripts/009-hitl-trace-context.sql` (trace context for HITL continuity), in order. All are
+  idempotent.
 - Configure `ConnectionStrings:AgenticDatabase` (validated at startup), `TenantPolicies:{tenantId}:*` and the API keys
   outside source control.
 - **Row-Level Security filters every session, `sa` included.** To query tenant tables by hand, pin the tenant first:
@@ -187,7 +195,30 @@ Configuration reference
 | `HitlWorker:ChannelCapacity / SweepInterval` | Bounded resume-signal channel and durable-queue sweep (default 1024 / 30 s). |
 | `AgentStateOffload:Capacity / BatchSize` | Bounded state channel and drain batch (default 2048 / 64). |
 | `AgentStateOffload:MaxRetryAttempts / RetryBaseDelay / AttemptTimeout / BreakDuration / HoldDelay` | Drain resilience: retries (4, from 200 ms, exponential with jitter), per-attempt timeout (5 s), circuit break (15 s) and the pause while a batch is retained (5 s). |
+| `OpenTelemetry:Endpoint` | OTLP/gRPC collector for traces and metrics (e.g. `http://localhost:4317`). Unset: nothing is exported. |
 | `USE_FAKE_CHAT`, `FAKE_HIGH_VALUE_TRANSFER`, `DevLedger:Accounts:{n}:*` | Zero-token local mode. |
+
+Observability (Chapter 5)
+-------------------------
+Run the Aspire Dashboard as a local OpenTelemetry backend, point the API at it and open the UI:
+
+```bash
+docker compose up -d aspire-dashboard
+```
+
+Set `OpenTelemetry:Endpoint` to `http://localhost:4317` (in `appsettings.Development.json` or as `--OpenTelemetry:Endpoint=...`),
+start the API and open `http://localhost:18888`. The dashboard runs without login: local development only.
+
+| Question | Where to look |
+|---|---|
+| Tokens per tenant this month | Metric `ai.semantic.token.usage`, grouped by `tenant.id` (and `gen_ai.token.type`) |
+| Which intent, model and prompt version ran | Span `ChatCompletion.SemanticExtraction`: `gen_ai.request.model`, `gen_ai.usage.*`, `prompt.version`, under `workflow transfer` |
+| What happened to a suspended request | The 202's trace: `workflow execute` appears in it when the worker runs, with a link to the resume request's trace |
+| Is the state offload healthy | `agent_state.channel.depth`, `agent_state.holds`, `agent_state.dead_letters`, and Polly's metrics |
+
+Continuing the original trace keeps one TraceId from the instruction to the transfer. A trace that spans hours shows
+a long gap between the 202 and the execution, and backends that wait a fixed time for a trace's spans may treat the
+late span as an orphan.
 
 Flow (Mermaid)
 --------------
@@ -212,6 +243,8 @@ flowchart LR
   StateChannel --> Drain[AgentStateDrainWorker]
   Drain -->|Polly v8, fenced upsert| States[(AgentWorkflowStates)]
   Drain -->|exhausted or non-transient| DLQ[(dlq.AgentStateDeadLetters)]
+  Validator -.->|tenant.id in ChatOptions| Telemetry[TenantTelemetryChatClient]
+  Telemetry -.->|OTLP: spans + token metrics| OTel[(OpenTelemetry backend)]
 ```
 
 Testing
@@ -220,6 +253,9 @@ Testing
 - `Integration/SqlPersistenceTests`, `AgentStateStoreSqlTests` and `TenantRlsSqlTests` run the shipped T-SQL against
   SQL Server 2022 via Testcontainers (Docker required; set `SKIP_DOCKER_TESTS=true` to skip them explicitly): fenced
   upserts under concurrency, the pooled-isolation errata, the dead letter replay and Row-Level Security per table.
+- `Services/TenantTelemetryChatClientTests`, `HitlTraceContinuityTests` and `Integration/ObservabilityE2ETests` listen
+  to spans and metrics in-process (no exporter): GenAI attributes, tokens per tenant, the span tree, HITL continuity,
+  and that no span carries the prompt, the IBAN, the amount or the source account.
 - `Services/AgentStateDrainWorkerTests` script store failures to prove retries, dead-lettering, and that nothing is
   discarded (and producers wait) while SQL Server is down.
 

@@ -203,6 +203,32 @@ namespace AgenticWorkflowPoC.Tests.Integration
         }
 
         [DockerFact]
+        public async Task HitlRepository_PersistsTheTraceContext_OfTheSuspensionAndOfTheResume()
+        {
+            const string suspend = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+            const string resume = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+            var tenant = NewTenant();
+            var repository = new SqlHitlSessionRepository(_sql.Connections);
+            var sessionId = Guid.NewGuid();
+
+            await repository.TryCreatePendingAsync(Session(sessionId, tenant) with { SuspendTraceParent = suspend });
+            await repository.TryResolveAsync(tenant, sessionId, HitlSessionStatus.Approved, "op", Now, resume);
+
+            var stored = await repository.GetAsync(tenant, sessionId);
+            Assert.Equal((suspend, resume), (stored?.SuspendTraceParent, stored?.ResumeTraceParent));
+
+            // The claim scans every tenant's queue: other tests' approved sessions may come first, so drain until ours.
+            HitlSession? claimed;
+            do
+            {
+                claimed = await repository.TryClaimNextApprovedAsync(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(2));
+            }
+            while (claimed is not null && claimed.SessionId != sessionId);
+
+            Assert.Equal((suspend, resume), (claimed?.SuspendTraceParent, claimed?.ResumeTraceParent));
+        }
+
+        [DockerFact]
         public async Task HitlRepository_SameSessionIdInTwoTenants_DoesNotCollide_ButRepeatsWithinATenantDo()
         {
             var tenantA = NewTenant();
@@ -226,7 +252,9 @@ namespace AgenticWorkflowPoC.Tests.Integration
                 "scripts/003-fintech-ledger.sql",
                 "scripts/004-hitl-serialized-context.sql",
                 "scripts/005-hitl-tenant-scoped-key.sql",
-                "scripts/005-hitl-tenant-scoped-key.sql"); // idempotent re-run
+                "scripts/005-hitl-tenant-scoped-key.sql", // idempotent re-run
+                "scripts/009-hitl-trace-context.sql",     // the repository reads the chapter 5 columns
+                "scripts/009-hitl-trace-context.sql");    // idempotent re-run
 
             await using var connection = new Microsoft.Data.SqlClient.SqlConnection(connectionString);
             var keyColumns = await connection.QueryAsync<string>("""

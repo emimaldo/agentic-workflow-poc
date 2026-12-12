@@ -13,5 +13,20 @@ services:
       - sql_data:/var/opt/mssql
     restart: unless-stopped
 
+  # Chapter 5: local OpenTelemetry backend (traces, metrics, logs). Optional:
+  #   docker compose up -d aspire-dashboard
+  # then set OpenTelemetry:Endpoint = http://localhost:4317 and open http://localhost:18888.
+  aspire-dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.6.5
+    container_name: agentic_dashboard
+    profiles: ["observability"]
+    environment:
+      # Local development only: no login on the UI or the OTLP endpoint.
+      - ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS=true
+    ports:
+      - "18888:18888"   # UI
+      - "4317:18889"    # OTLP/gRPC
+    restart: unless-stopped
+
 volumes:
   sql_data:

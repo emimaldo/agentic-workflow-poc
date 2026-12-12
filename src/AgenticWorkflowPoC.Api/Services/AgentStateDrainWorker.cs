@@ -81,6 +81,8 @@ namespace AgenticWorkflowPoC.Api.Services
                         batch.Add(payload);
                     }
 
+                    WorkflowTelemetry.StateChannelDepth.Add(-batch.Count);
+
                     foreach (var payload in Coalesce(batch))
                     {
                         await PersistAsync(payload, token);
@@ -123,6 +125,11 @@ namespace AgenticWorkflowPoC.Api.Services
                         },
                         token);
 
+                    WorkflowTelemetry.StateUpserts.Add(
+                        1,
+                        new KeyValuePair<string, object?>(WorkflowTelemetry.Tags.TenantId, payload.TenantId),
+                        new KeyValuePair<string, object?>(WorkflowTelemetry.Tags.UpsertResult, result.ToString().ToLowerInvariant()));
+
                     if (result == StateUpsertResult.Stale)
                     {
                         _logger.LogDebug(
@@ -135,6 +142,7 @@ namespace AgenticWorkflowPoC.Api.Services
                 }
                 catch (BrokenCircuitException)
                 {
+                    RecordHold(payload, "circuit_open");
                     // SQL Server looks down: not this payload's fault. Hold it, and with it the channel.
                     _logger.LogWarning("State store circuit is open; holding the batch.");
                     await Task.Delay(_options.HoldDelay, _timeProvider, token);
@@ -164,6 +172,10 @@ namespace AgenticWorkflowPoC.Api.Services
             try
             {
                 await _store.DeadLetterAsync(deadLetter, token);
+                WorkflowTelemetry.StateDeadLetters.Add(
+                    1,
+                    new KeyValuePair<string, object?>(WorkflowTelemetry.Tags.TenantId, payload.TenantId),
+                    new KeyValuePair<string, object?>(WorkflowTelemetry.Tags.ErrorType, deadLetter.ErrorKind));
                 _logger.LogError(
                     "State for session {SessionId} (generation {Generation}) dead-lettered after {Attempts} attempt(s): {ErrorKind} {ErrorNumber}.",
                     payload.SessionId,
@@ -176,6 +188,7 @@ namespace AgenticWorkflowPoC.Api.Services
             catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
             {
                 // Neither the table nor its fallback can be written: SQL Server is unreachable. Retain the batch.
+                RecordHold(payload, "dlq_unavailable");
                 _logger.LogCritical(
                     "Dead letter queue unavailable ({ErrorKind}); holding state for session {SessionId} (generation {Generation}).",
                     exception.GetType().Name,
@@ -184,6 +197,12 @@ namespace AgenticWorkflowPoC.Api.Services
                 return false;
             }
         }
+
+        private static void RecordHold(AgentStatePayload payload, string reason) =>
+            WorkflowTelemetry.StateHolds.Add(
+                1,
+                new KeyValuePair<string, object?>(WorkflowTelemetry.Tags.TenantId, payload.TenantId),
+                new KeyValuePair<string, object?>(WorkflowTelemetry.Tags.HoldReason, reason));
     }
 
     public static class AgentStateResilience

@@ -60,10 +60,21 @@ namespace AgenticWorkflowPoC.Api.Services
             string userIntent,
             CancellationToken cancellationToken = default)
         {
-            // 1. Deterministic semantic extraction (structured output, no tools).
+            // Multi-tenant isolation: the tenant comes from the authenticated context, never from the model.
+            var tenantId = _tenantAccessor.GetCurrentTenantId();
+
+            // 1. Deterministic semantic extraction (structured output, no tools). The tenant and the prompt version
+            //    travel to the telemetry middleware, which removes them before the call reaches the model.
+            var chatOptions = CreateChatOptions();
+            chatOptions.AdditionalProperties = new AdditionalPropertiesDictionary
+            {
+                [TenantTelemetryChatClient.TenantKey] = tenantId,
+                [TenantTelemetryChatClient.PromptVersionKey] = AgentDefaults.ExtractionPromptVersion
+            };
+
             var response = await _extractionAgent.RunAsync(
                 userIntent,
-                options: new ChatClientAgentRunOptions { ChatOptions = CreateChatOptions() },
+                options: new ChatClientAgentRunOptions { ChatOptions = chatOptions },
                 cancellationToken: cancellationToken);
 
             var json = SanitizeJsonPayload(response.Text);
@@ -119,7 +130,6 @@ namespace AgenticWorkflowPoC.Api.Services
             }
 
             // 5. Context enrichment (multi-tenant isolation): never taken from the model.
-            var tenantId = _tenantAccessor.GetCurrentTenantId();
             var policy = _policyProvider.GetRequiredPolicy(tenantId);
 
             // 6. Tenant limits.

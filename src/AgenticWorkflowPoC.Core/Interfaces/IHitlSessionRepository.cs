@@ -16,8 +16,8 @@ namespace AgenticWorkflowPoC.Core.Interfaces
         Task<bool> TryCreatePendingAsync(HitlSession session, CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// Atomically records an operator decision (PendingReview → Approved | Rejected) with audit data.
-        /// Returns false when the session is not pending for this tenant.
+        /// Atomically records an operator decision (PendingReview → Approved | Rejected) with audit data and the
+        /// W3C traceparent of the resume request. Returns false when the session is not pending for this tenant.
         /// </summary>
         Task<bool> TryResolveAsync(
             string tenantId,
@@ -25,6 +25,7 @@ namespace AgenticWorkflowPoC.Core.Interfaces
             HitlSessionStatus resolution,
             string resolvedBy,
             DateTimeOffset resolvedAt,
+            string? resumeTraceParent = null,
             CancellationToken cancellationToken = default);
 
         Task<bool> TryTransitionAsync(

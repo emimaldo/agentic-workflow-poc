@@ -31,6 +31,7 @@ namespace AgenticWorkflowPoC.Api.Development
             HitlSessionStatus resolution,
             string resolvedBy,
             DateTimeOffset resolvedAt,
+            string? resumeTraceParent = null,
             CancellationToken cancellationToken = default)
         {
             if (resolution is not (HitlSessionStatus.Approved or HitlSessionStatus.Rejected))
@@ -42,7 +43,13 @@ namespace AgenticWorkflowPoC.Api.Development
                 tenantId,
                 sessionId,
                 HitlSessionStatus.PendingReview,
-                current => current with { Status = resolution, ResolvedBy = resolvedBy, ResolvedAt = resolvedAt },
+                current => current with
+                {
+                    Status = resolution,
+                    ResolvedBy = resolvedBy,
+                    ResolvedAt = resolvedAt,
+                    ResumeTraceParent = resumeTraceParent
+                },
                 cancellationToken);
         }
 

@@ -12,12 +12,20 @@ namespace AgenticWorkflowPoC.Api.Configuration
 {
     public static class AgentFrameworkSetup
     {
+        /// <summary>Service key of the raw model client, below the MEAI middleware pipeline.</summary>
+        public const string ModelClientKey = "model";
+
         public static IServiceCollection AddAgenticWorkflow(this IServiceCollection services, string modelId, string endpoint)
         {
             services.AddScoped<IHitlState, HitlStateService>();
             services.AddScoped<FinancialTransferPlugin>();
 
-            services.AddSingleton<IChatClient>(_ => new OllamaApiClient(new Uri(endpoint), modelId));
+            // The model client is keyed so the fake profile and the tests can swap it while keeping the pipeline:
+            // every call, real or fake, goes through the multi-tenant telemetry middleware (Chapter 5).
+            services.AddKeyedSingleton<IChatClient>(ModelClientKey, (_, _) => new OllamaApiClient(new Uri(endpoint), modelId));
+            services
+                .AddChatClient(sp => sp.GetRequiredKeyedService<IChatClient>(ModelClientKey))
+                .Use(inner => new TenantTelemetryChatClient(inner));
             services.AddSingleton<AIAgent>(sp => sp
                 .GetRequiredService<IChatClient>()
                 .AsAIAgent(
