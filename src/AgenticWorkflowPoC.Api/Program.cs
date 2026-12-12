@@ -85,8 +85,9 @@ builder.Services.AddAgenticWorkflow(modelId, endpoint);
 if (useFakeChat)
 {
     var highValue = builder.Configuration["FAKE_HIGH_VALUE_TRANSFER"] != "false";
-    builder.Services.RemoveAll<IChatClient>();
-    builder.Services.AddSingleton<IChatClient>(
+    builder.Services.RemoveAllKeyed<IChatClient>(AgentFrameworkSetup.ModelClientKey);
+    builder.Services.AddKeyedSingleton<IChatClient>(
+        AgentFrameworkSetup.ModelClientKey,
         highValue ? FakeChatClient.HighValueTransfer() : FakeChatClient.LowValueTransfer());
     builder.Services.AddSingleton<IHitlSessionRepository, InMemoryHitlSessionRepository>();
     builder.Services.AddSingleton<IAgentStateStore, InMemoryAgentStateStore>();

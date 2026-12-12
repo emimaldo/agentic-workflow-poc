@@ -107,7 +107,7 @@ namespace AgenticWorkflowPoC.Tests.Support
                 Time);
 
         public TransferExtractionValidator CreateValidator() =>
-            new(Chat.AsAIAgent(instructions: AgentDefaults.ExtractionPrompt), Tenant, Policies);
+            new(new TenantTelemetryChatClient(Chat).AsAIAgent(instructions: AgentDefaults.ExtractionPrompt), Tenant, Policies);
 
         public AgentService CreateAgentService() =>
             new(

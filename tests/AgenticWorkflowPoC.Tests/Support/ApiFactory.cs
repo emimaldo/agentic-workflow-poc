@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Net.Http;
+using AgenticWorkflowPoC.Api.Configuration;
 using AgenticWorkflowPoC.Api.Development;
 using AgenticWorkflowPoC.Api.Security;
 using AgenticWorkflowPoC.Core.Interfaces;
@@ -73,8 +74,8 @@ namespace AgenticWorkflowPoC.Tests.Support
 
                 builder.ConfigureServices(services =>
                 {
-                    services.RemoveAll<IChatClient>();
-                    services.AddSingleton<IChatClient>(scenario.Chat);
+                    services.RemoveAllKeyed<IChatClient>(AgentFrameworkSetup.ModelClientKey);
+                    services.AddKeyedSingleton<IChatClient>(AgentFrameworkSetup.ModelClientKey, scenario.Chat);
                     services.RemoveAll<IHitlSessionRepository>();
                     services.AddSingleton<IHitlSessionRepository>(scenario.Repository);
                     services.RemoveAll<InMemoryLedger>();

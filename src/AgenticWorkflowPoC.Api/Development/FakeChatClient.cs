@@ -24,6 +24,13 @@ namespace AgenticWorkflowPoC.Api.Development
         public const string HighValueIntent = "Transfer 12500.00 EUR to DE89 3704 0044 0532 0130 00";
         public const string LowValueIntent = "Transfer 250.00 EUR to DE89 3704 0044 0532 0130 00";
 
+        /// <summary>Reported on every response, so tests can prove token telemetry adds up (zero tokens in cost only).</summary>
+        public const string ModelId = "fake-extractor";
+        public const int InputTokens = 120;
+        public const int OutputTokens = 18;
+
+        private static readonly ChatClientMetadata Metadata = new("fake", defaultModelId: ModelId);
+
         private readonly string _response;
         private int _callCount;
 
@@ -49,7 +56,11 @@ namespace AgenticWorkflowPoC.Api.Development
             Interlocked.Increment(ref _callCount);
             LastOptions = options;
 
-            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, _response)));
+            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, _response))
+            {
+                ModelId = ModelId,
+                Usage = new UsageDetails { InputTokenCount = InputTokens, OutputTokenCount = OutputTokens, TotalTokenCount = InputTokens + OutputTokens }
+            });
         }
 
         public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -62,7 +73,10 @@ namespace AgenticWorkflowPoC.Api.Development
             yield break;
         }
 
-        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceKey is null && serviceType == typeof(ChatClientMetadata) ? Metadata
+            : serviceKey is null && serviceType.IsInstanceOfType(this) ? this
+            : null;
 
         public void Dispose()
         {
